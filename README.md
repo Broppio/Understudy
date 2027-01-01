@@ -2,13 +2,18 @@
 
 Roleplay and world-building with any character, on your own computer or phone, using the AI you choose.
 
-## Start it on a computer
+## Start it on a Windows PC
 
-1. Install Node.js 20 or newer (the LTS version) from https://nodejs.org.
-2. Double-click `start-windows.bat`, or `start-mac-linux.command` on a Mac or Linux.
-3. Your browser opens http://localhost:4747. Go to Settings and connect an AI.
+Double-click `Understudy.exe`. It opens in your browser. Go to Settings and connect an AI. Keep the small black window open while you use it, and close that window to stop.
 
-There is nothing else to install. To update, replace every file except the `data` folder.
+Windows may say it protected your PC, because the program is not signed by a registered publisher. Choose More info, then Run anyway.
+
+Your library is saved in `%APPDATA%\Understudy`, so you can replace the program with a newer one and keep everything. If a `data` folder from the zip version sits beside the program, it uses that instead.
+
+## Start it on a Mac or Linux, or from the source
+
+1. Install Node.js (the LTS version) from https://nodejs.org.
+2. Run `start-mac-linux.command`, or `start-windows.bat` on Windows.
 
 ## Connect an AI
 
@@ -38,6 +43,7 @@ Off by default. When it is on in Settings, you still choose it for each scene, a
 
 ## Where things are
 
-- `data/` holds your library, scenes and API keys as plain files. Keep it private.
+- The library folder (`%APPDATA%\Understudy` for the Windows program, `data/` otherwise) holds your library, scenes and API keys as plain files. Keep it private.
 - `public/core/` is the app itself. `prompts.js` holds all the instructions given to the AI.
 - `npm test` runs the tests.
+- `npm install`, then `npm run build`, makes `dist/Understudy.exe`.

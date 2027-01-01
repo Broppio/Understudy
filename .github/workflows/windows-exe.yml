@@ -1,0 +1,21 @@
+# Builds Understudy.exe and runs it on a real Windows machine.
+name: Build the Windows program
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.24.0
+      - run: npm ci
+      - run: node build/make-exe.js win
+      - run: node build/check-exe.js dist/Understudy.exe
+      - run: Get-FileHash dist/Understudy.exe; (Get-Item dist/Understudy.exe).VersionInfo | Format-List ProductName, FileVersion

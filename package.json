@@ -4,6 +4,17 @@
   "description": "A private, local roleplay and world-building app that works with hosted or local AI.",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=20" },
-  "scripts": { "start": "node server.js", "test": "node --test test/app.test.js" }
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/app.test.js",
+    "build": "node build/make-exe.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6",
+    "resedit": "^3.1.1"
+  }
 }

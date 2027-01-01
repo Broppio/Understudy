@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createApp } from '../server.js';
+import { createApp as build, folderFiles } from '../app.js';
 import { mock } from './support/mock.js';
 import { cleanWikitext, parseFandom, choosePage, namesIn, focus } from '../public/core/research.js';
 import { triggeredLore, isConfirmedAdult } from '../public/core/prompts.js';
 import { importCard, exportCard } from '../public/core/cards.js';
+
+const files = folderFiles(path.resolve(import.meta.dirname, '../public'));
+const createApp = (o) => build({ files, ...o });
 
 async function setup(t, script, kind = 'openai', extra = {}) {
   const ai = await mock(script);
@@ -81,7 +84,7 @@ test('other websites are refused', async (t) => {
   const x = await setup(t, {});
   assert.equal((await fetch(`${x.url}/api/state`, { headers: { origin: 'https://evil.example' } })).status, 403);
   assert.equal((await fetch(`${x.url}/api/chats`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status, 415);
-  assert.equal((await fetch(`${x.url}/..%2fserver.js`)).status, 404);
+  assert.equal((await fetch(`${x.url}/..%2fdesktop.js`)).status, 404);
 });
 
 test('adult content needs every condition', async (t) => {
