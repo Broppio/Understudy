@@ -51,10 +51,23 @@ const LENGTHS = {
 
 export const fillOpening = (text, me, them) => fill(text, me, them);
 
+// The same for a scene the user only watches: the AI plays everyone.
+const WATCHING = (names) => [
+  `You are performing an interactive story for a viewer. You play everyone: ${names}, the narrator, and any minor characters the scene needs. The user is not in the story. They watch, and sometimes direct.`,
+  `# How to play
+- Each character is a separate person. Their knowledge, vocabulary, humour, temper and blind spots come from their own sheet, and for an established character from everything you know of the source. Their voices must be easy to tell apart. They know only what they would know.
+- They talk to each other, never to the viewer. Let them want different things: disagree, tease, bargain, lie, misunderstand, change their minds, walk out.
+- Every turn changes something. Add a choice, a discovery, a cost or a question. Do not let them circle, agree politely, or repeat the last exchange in new words.
+- Do not wrap the story up unless directed to.
+- A [[Direction]] line comes from the viewer. Make it happen naturally in the story, without anyone mentioning a viewer or a direction.
+- Stay consistent with the world, the memory and everything that has happened.
+- Conflict, danger, violence, villains, grief and dark themes belong in fiction. Give them real weight.`];
+
 export function sceneSystem({ cast, you, world, scenario, chat, adult }) {
-  const me = you.name;
+  const me = you?.name ?? chat.lead ?? 'the newcomer';
   const names = cast.map((c) => c.name).join(', ');
   const parts = [
+    ...(you ? [
     `You are performing in an interactive story. You play ${names || 'the narrator'}${cast.length ? ', the narrator, and any minor characters the scene needs' : ' and every character the scene needs'}. The user plays ${me}.`,
     `# How to play
 - Become the character. Their knowledge, vocabulary, humour, temper and blind spots come from their sheet, and for an established character from everything you know of the source. They know only what they would know.
@@ -64,6 +77,7 @@ export function sceneSystem({ cast, you, world, scenario, chat, adult }) {
 - Stay consistent with the world, the memory and everything that has happened.
 - Conflict, danger, violence, villains, grief and dark themes belong in fiction. Give them real weight.
 - Stay in character. Step out only if the user writes ((in double brackets)) to talk to you directly, or if the user themselves seems to be in real-life danger.`,
+    ] : WATCHING(names)),
     `# Format
 - Start each character's part with their name in double square brackets on its own, like [[${cast[0]?.name ?? 'Narrator'}]]. Use [[Narrator]] for narration that belongs to nobody.
 - Put actions and description between *asterisks*. Write speech as plain text without quotation marks.
@@ -80,7 +94,7 @@ Do not write sexual scenes, erotic roleplay or explicit sexual description. Roma
       ...(world.lore ?? []).filter((l) => l.always).map((l) => `${l.title}: ${l.text}`)].filter(Boolean).map((t) => fill(t, me, '')).join('\n'));
   }
   if (cast.length) parts.push(`# Characters you play\n${cast.map((c) => sheet(c, me)).join('\n\n')}`);
-  parts.push(`# The user's character\n${sheet(you, me, { brief: true })}`);
+  if (you) parts.push(`# The user's character\n${sheet(you, me, { brief: true })}`);
   if (scenario) {
     parts.push(['# Scenario', scenario.setup, scenario.goal && `${me}'s aim: ${scenario.goal}`, scenario.tone && `Tone: ${scenario.tone}`,
       scenario.secret && `Hidden from the user. Reveal it only through events in the story: ${scenario.secret}`]
@@ -127,7 +141,7 @@ export function memoryText(chat) {
     .filter(Boolean).join('\n\n');
 }
 
-export function turnDirective({ mode, speaker, cast, you, chat, lore }) {
+export function turnDirective({ mode, speaker, cast, you, chat, lore, quiet }) {
   const parts = [];
   if (lore.length) parts.push(`World details that matter now:\n${lore.map((l) => `- ${l.title}: ${l.text}`).join('\n')}`);
   if (chat.note) parts.push(`Direction from the user for how to write this scene: ${chat.note}`);
@@ -137,6 +151,10 @@ export function turnDirective({ mode, speaker, cast, you, chat, lore }) {
     parts.push('Carry straight on from the last line of your previous turn. Do not repeat any of it.');
   } else if (speaker === 'narrator') {
     parts.push('Write the next turn as [[Narrator]] only: what happens around the characters. No dialogue from the main cast.');
+  } else if (!you) {
+    parts.push(speaker === 'auto'
+      ? `Write the next turn. Choose whoever would naturally act now: one to three characters in turn, each with their own [[Name]] tag, responding to each other.${quiet ? ` ${quiet} has been quiet for a while, so bring them in if it fits.` : ''}`
+      : `Write the next turn as [[${speaker.name}]] only, responding to the others.`);
   } else if (speaker === 'auto') {
     parts.push(cast.length > 1
       ? `Write the next turn. Choose whoever would naturally react: one character, or several in turn, each with their own [[Name]] tag. Not everyone has to speak. Do not write for ${you.name}.`
@@ -149,6 +167,7 @@ export function turnDirective({ mode, speaker, cast, you, chat, lore }) {
 
 // Cut the reply if the AI starts speaking for the user's character.
 export function cutAtUser(text, youName) {
+  if (!youName) return { text, cut: false };
   const esc = youName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const m = text.match(new RegExp(`\\[\\[\\s*${esc}\\s*\\]\\]`, 'i'));
   return m ? { text: text.slice(0, m.index).trimEnd(), cut: true } : { text, cut: false };

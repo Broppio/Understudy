@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export function openDisk(dir) {
-  fs.mkdirSync(path.join(dir, 'chats'), { recursive: true, mode: 0o700 });
+  for (const d of ['chats', 'pictures']) fs.mkdirSync(path.join(dir, d), { recursive: true, mode: 0o700 });
   const at = (name) => path.join(dir, `${name}.json`);
   const read = (name) => {
     const file = at(name);
@@ -28,6 +28,7 @@ export function openDisk(dir) {
       fs.writeFileSync(`${at(name)}.tmp`, JSON.stringify(value, null, 1), { mode: 0o600 });
       fs.renameSync(`${at(name)}.tmp`, at(name));
     },
+    read, // pictures are read only when shown
     remove(name) { fs.rmSync(at(name), { force: true }); },
   };
 }

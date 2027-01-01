@@ -1,4 +1,4 @@
-import { h, api, events, state, toast, go, ask, face, gel, light, field, textArea, needAI } from './ui.js';
+import { h, api, events, state, toast, go, ask, face, gel, light, field, textArea, needAI, savePicture } from './ui.js';
 
 // *actions* become italics and **stress** becomes bold.
 function inline(text) {
@@ -32,6 +32,9 @@ export async function page(id) {
   let gone = false;
   let desk = innerWidth > 1080;
   let speaker = 'auto';
+  let turns = 1; // how many turns to play without stopping
+  let playing = false;
+  const shots = new Map(); // picture id -> its data, once loaded
 
   const script = h('div', { class: 'script' });
   const scroll = h('div', { class: 'scroll' }, script);
@@ -44,10 +47,11 @@ export async function page(id) {
     h('div', { class: 'stage' }, h('div', { class: 'top' }, h('a', { class: 'btn', href: '#/scenes' }, 'Scenes'), title, toggle), scroll,
       h('div', { class: 'compose' }, h('div', {}, !state.connections.length && needAI(), input, controls))), side);
 
-  const lit = () => light([...chat.cast, chat.you]);
+  const lit = () => light([...chat.cast, chat.you].filter(Boolean));
   const find = (name) => lit().find((c) => c?.name.toLowerCase() === name.toLowerCase());
   const part = ({ who, text }) => {
     if (who.toLowerCase() === 'narrator') return h('div', { class: 'part narr' }, h('div', { class: 'lines' }, ...paragraphs(text)));
+    if (who === 'Direction') return h('div', { class: 'part direction' }, h('div', { class: 'who' }, 'You direct'), h('div', { class: 'lines' }, ...paragraphs(text)));
     const c = find(who);
     const color = `--c:${c ? gel(c) : 'var(--soft)'}`;
     return h('div', { class: 'part', style: color }, h('div', { class: 'who', style: color }, c && face(c), who), h('div', { class: 'lines' }, ...paragraphs(text)));
@@ -69,7 +73,7 @@ export async function page(id) {
       return el;
     }
     const shown = running?.mode === 'continue' && last ? `${text}\n\n${running.text}` : text;
-    el.append(...split(shown, m.speakerName).map(part));
+    el.append(...split(shown, m.speakerName).map(part), ...(m.pictures ?? []).map(picture));
     if (running) return el;
     const n = m.variants.length;
     el.append(h('div', { class: 'tools' },
@@ -78,6 +82,7 @@ export async function page(id) {
         tool('Next', () => act(() => api('PATCH', `chats/${id}/messages/${m.id}`, { active: m.active + 1 })), { disabled: m.active === n - 1 })),
       last && m.role === 'ai' && chat.messages.length > 1 && tool('Try again', () => run({ mode: 'regenerate' })),
       last && m.role === 'ai' && tool('Keep going', () => run({ mode: 'continue' })),
+      chat.pictures.on && !chat.pictureBlock && tool('Draw this', () => run({ mode: 'picture', messageId: m.id })),
       tool('Edit', () => { editing = m.id; draw(false); }),
       tool('Read aloud', () => speak(shown)),
       tool('Branch here', () => act(async () => { const c = await api('POST', `chats/${id}/branch`, { messageId: m.id }); toast('Branched. The original is still in your scenes'); go(`chat/${c.id}`); return chat; })),
@@ -87,6 +92,20 @@ export async function page(id) {
       })));
     return el;
   }
+
+  function picture(p) {
+    const img = h('img', { alt: p.prompt, src: shots.get(p.id), onload: () => { if (!gone) stick(); } });
+    if (!shots.has(p.id)) {
+      api('GET', `chats/${id}/pictures/${p.id}`).then((r) => { shots.set(p.id, r.src); img.src = r.src; })
+        .catch(() => img.replaceWith(h('p', { class: 'soft small' }, 'This picture is not on this device.')));
+    }
+    return h('figure', {}, img, !running && h('div', { class: 'tools' },
+      tool('Save picture', () => savePicture(shots.get(p.id), chat.title).catch((e) => toast(e.message))),
+      tool('Remove picture', () => act(() => api('DELETE', `chats/${id}/pictures/${p.id}`)))));
+  }
+  let following = true;
+  const stick = () => { if (following) scroll.scrollTop = scroll.scrollHeight; };
+  scroll.addEventListener('scroll', () => { following = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 140; });
 
   function speak(text) {
     speechSynthesis.cancel();
@@ -107,7 +126,7 @@ export async function page(id) {
     if (running) {
       if (running.mode === 'reply' && running.text) kids.push(h('div', { class: 'turn' }, ...split(running.text, running.who).map(part)));
       if (!running.text) kids.push(h('p', { class: 'status' }, running.status));
-    } else if (!kids.length) kids.push(h('p', { class: 'soft' }, 'The stage is empty. Say something, or let the AI open the scene.'));
+    } else if (!kids.length) kids.push(h('p', { class: 'soft' }, chat.you ? 'The stage is empty. Say something, or let the AI open the scene.' : 'Everyone is in place. Press Play to begin, or write what should happen first.'));
     script.replaceChildren(...kids);
     drawControls();
     if (follow && near) scroll.scrollTop = scroll.scrollHeight;
@@ -123,55 +142,70 @@ export async function page(id) {
       if (!running || gone) return;
       const near = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 140;
       const n = chat.messages.length;
-      while (script.children.length > (running.mode === 'reply' ? n : n - 1)) script.lastChild.remove();
-      if (running.mode !== 'reply') script.append(turn(chat.messages[n - 1], n - 1));
-      else if (running.text) script.append(h('div', { class: 'turn' }, ...split(running.text, running.who).map(part)));
+      const whole = running.mode === 'reply' || running.mode === 'picture' || running.mode === 'suggest';
+      while (script.children.length > (whole ? n : n - 1)) script.lastChild.remove();
+      if (!whole) script.append(turn(chat.messages[n - 1], n - 1));
+      else if (running.mode === 'reply' && running.text) script.append(h('div', { class: 'turn' }, ...split(running.text, running.who).map(part)));
       if (!running.text) script.append(h('p', { class: 'status' }, running.status));
       if (near) scroll.scrollTop = scroll.scrollHeight;
     });
   }
 
   function drawControls() {
-    input.placeholder = `What does ${chat.you.name} say or do? Put *actions* in asterisks.`;
-    if (running) return controls.replaceChildren(h('span', { class: 'soft small' }, running.mode === 'suggest' ? 'Writing a line for you' : 'The AI is writing'), h('button', { class: 'btn push', onclick: stop }, 'Stop'));
+    input.placeholder = chat.you ? `What does ${chat.you.name} say or do? Put *actions* in asterisks.` : 'Optional: make something happen. For example, the lights go out.';
+    // Stop stays in place between turns too, so it always works.
+    if (running || playing) return controls.replaceChildren(h('span', { class: 'soft small' }, !running ? 'Playing' : running.mode === 'suggest' ? 'Writing a line for you' : running.mode === 'picture' ? 'Drawing a picture' : running.left ? `Playing, ${running.left} more after this` : 'The AI is writing'), h('button', { class: 'btn push', onclick: stop }, 'Stop'));
     const who = h('select', { 'aria-label': 'Who answers', onchange: (e) => { speaker = e.target.value; } },
       ...[['auto', chat.cast.length > 1 ? 'Anyone answers' : 'Answers naturally'], ...(chat.cast.length > 1 ? chat.cast.map((c) => [c.id, `${c.name} answers`]) : []), ['narrator', 'Narrator answers']]
         .map(([v, l]) => h('option', { value: v, selected: v === speaker }, l)));
-    controls.replaceChildren(who, h('button', { class: 'btn', onclick: () => run({ mode: 'suggest' }) }, 'Write my line'),
-      h('button', { class: 'btn main push', onclick: send }, input.value.trim() ? 'Send' : 'Let them act'));
+    const count = !chat.you && h('select', { 'aria-label': 'How many turns to play', onchange: (e) => { turns = Number(e.target.value); } },
+      ...[1, 3, 5, 10].map((n) => h('option', { value: n, selected: n === turns }, n === 1 ? '1 turn' : `${n} turns`)));
+    controls.replaceChildren(who, count, chat.you && h('button', { class: 'btn', onclick: () => run({ mode: 'suggest' }) }, 'Write my line'),
+      h('button', { class: 'btn main push', onclick: send }, label()));
   }
-  input.addEventListener('input', () => { const b = controls.querySelector('.main'); if (b) b.textContent = input.value.trim() ? 'Send' : 'Let them act'; });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(hover:hover)').matches) { e.preventDefault(); if (!running) send(); } });
+  const label = () => (chat.you ? (input.value.trim() ? 'Send' : 'Let them act') : input.value.trim() ? 'Direct and play' : 'Play');
+  input.addEventListener('input', () => { const b = controls.querySelector('.main'); if (b && !running) b.textContent = label(); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(hover:hover)').matches) { e.preventDefault(); send(); } });
 
-  const stop = () => { api('POST', `chats/${id}/stop`, {}).catch(() => ctl?.abort()); };
+  const stop = () => { playing = false; api('POST', `chats/${id}/stop`, {}).catch(() => ctl?.abort()); };
 
   async function send() {
+    if (running || playing) return;
     const text = input.value.trim();
     if (text) {
       try { chat = await api('POST', `chats/${id}/messages`, { text }); } catch (e) { return toast(e.message); }
       input.value = '';
       scroll.scrollTop = scroll.scrollHeight;
     }
-    run({ mode: 'reply', speaker });
+    if (chat.you) return run({ mode: 'reply', speaker });
+    playing = true;
+    for (let left = turns - 1; left >= 0 && playing && !gone; left--) {
+      if (!await run({ mode: 'reply', speaker }, left)) break;
+    }
+    playing = false;
+    if (!gone) drawControls();
   }
 
-  async function run(body) {
-    if (running) return;
+  // Resolves to true when the turn finished normally.
+  async function run(body, left = 0) {
+    if (running) return false;
+    let ok = false;
     editing = null;
     const cast = chat.cast.find((c) => c.id === body.speaker) ?? (body.speaker === 'narrator' ? null : chat.cast[0]);
-    running = { mode: body.mode, text: '', status: body.mode === 'suggest' ? 'Writing a line for you' : 'Waiting for the AI', who: cast?.name ?? 'Narrator' };
+    running = { mode: body.mode, left, text: '', status: body.mode === 'suggest' ? 'Writing a line for you' : 'Waiting for the AI', who: cast?.name ?? 'Narrator' };
     const before = input.value;
     ctl = new AbortController();
     draw();
-    scroll.scrollTop = scroll.scrollHeight;
+    if (!left || body.mode !== 'reply') scroll.scrollTop = scroll.scrollHeight;
     try {
-      const r = await events(`chats/${id}/generate`, body, (e) => {
+      const r = await events(`chats/${id}/${body.mode === 'picture' ? 'picture' : 'generate'}`, body, (e) => {
         if (e.type === 'status') running.status = e.text;
         if (e.type === 'text') { running.text = e.text; if (body.mode === 'suggest') input.value = e.text; }
         drawLive();
       }, ctl.signal);
       if (body.mode === 'suggest') input.value = r.text || before;
       if (r.chat) chat = r.chat;
+      ok = true;
     } catch (e) {
       if (gone) return;
       if (e.name !== 'AbortError') toast(e.message);
@@ -181,10 +215,24 @@ export async function page(id) {
       running = null;
       if (!gone) { draw(); drawDesk(); if (matchMedia('(hover:hover)').matches) input.focus({ preventScroll: true }); }
     }
+    return ok;
   }
 
   const patch = async (p) => { try { chat = await api('PUT', `chats/${id}`, p); } catch (e) { toast(e.message); } };
   const saved = (key, label, hint, rows, from = chat[key]) => field(label, h('textarea', { rows, value: from ?? '', onchange: (e) => patch({ [key]: e.target.value }) }), hint);
+
+  function pictureDesk() {
+    const p = chat.pictures;
+    const set = async (pictures) => { await patch({ pictures }); draw(false); drawDesk(); };
+    const numbers = [...new Set([5, 10, 25, 50, p.limit])].sort((a, b) => a - b);
+    return h('div', {},
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: p.on, disabled: !p.on && !state.settings.images, onchange: (e) => set({ on: e.target.checked }) }),
+        h('span', {}, 'Allow pictures in this scene', h('span', { class: 'soft small', style: 'display:block' }, chat.pictureBlock ?? (p.on ? `${p.used} of ${p.limit} used. Press Draw this under any turn.` : 'Off. Nothing is drawn unless you ask.')))),
+      p.on && !chat.pictureBlock && h('div', { class: 'two' },
+        field('Limit', h('select', { onchange: (e) => set({ limit: Number(e.target.value) }) }, ...numbers.map((n) => h('option', { value: n, selected: n === p.limit }, `${n} pictures`)))),
+        field('Art style', h('input', { type: 'text', value: p.style, placeholder: 'Storybook', onchange: (e) => patch({ pictures: { style: e.target.value } }) }))),
+      !state.settings.images && h('a', { class: 'small', href: '#/settings', style: 'display:block;margin:-6px 0 18px 29px' }, 'Connect an image service'));
+  }
 
   function drawDesk() {
     root.classList.toggle('wide', !desk);
@@ -196,15 +244,19 @@ export async function page(id) {
     side.replaceChildren(
       h('div', { class: 'row end' }, h('h2', {}, 'Direction'), h('button', { class: 'link', onclick: () => { desk = false; drawDesk(); } }, 'Close')),
       h('ul', { class: 'castlist' },
-        h('li', {}, face(lit().at(-1)), h('span', { class: 'name' }, chat.you.name, h('span', { class: 'soft small', style: 'display:block' }, 'Played by you'))),
-        ...lit().slice(0, -1).map((c) => h('li', {}, face(c), h('span', { class: 'name' }, c.name), h('button', { class: 'link', 'aria-label': `${c.name} leaves the scene`, onclick: () => recast(chat.castIds.filter((x) => x !== c.id)) }, 'Exit')))),
+        !chat.you && h('li', {}, h('span', { class: 'name soft' }, 'You are watching. The AI plays everyone.')),
+        chat.you && h('li', {}, face(lit().at(-1)), h('span', { class: 'name' }, chat.you.name, h('span', { class: 'soft small', style: 'display:block' }, 'Played by you'))),
+        ...lit().slice(0, chat.cast.length).map((c) => h('li', {}, face(c), h('span', { class: 'name' }, c.name), h('button', { class: 'link', 'aria-label': `${c.name} leaves the scene`, onclick: () => recast(chat.castIds.filter((x) => x !== c.id)) }, 'Exit')))),
       others.length > 0 && field('Bring someone in', h('select', { onchange: (e) => e.target.value && recast([...chat.castIds, e.target.value]) }, h('option', { value: '' }, 'Choose a character'), ...others.map((c) => h('option', { value: c.id }, c.name)))),
+      field('You play', h('select', { onchange: async (e) => { await patch({ youId: e.target.value || null }); draw(false); drawDesk(); } }, h('option', { value: '', selected: !chat.you }, 'Nobody, I am watching'),
+        ...[...chat.cast, ...(chat.you ? [chat.you] : []), ...others].map((c) => h('option', { value: c.id, selected: c.id === chat.youId }, c.name))), 'Step into a role or out of it at any time.'),
       saved('note', 'How to write this scene', 'Applies from the next turn', 3),
       field('Length of each turn', h('select', { onchange: (e) => patch({ length: e.target.value }) }, ...[['short', 'Short'], ['medium', 'Medium'], ['long', 'Long']].map(([v, l]) => h('option', { value: v, selected: chat.length === v }, l)))),
       saved('facts', 'Never forget', 'Facts the AI always keeps in mind', 3),
       saved('memoryText', 'The story so far', 'Fills in by itself as the scene gets long. Correct anything that is wrong.', 4, chat.memory?.text),
       state.connections.length > 1 && field('AI for this scene', h('select', { onchange: (e) => patch({ connectionId: e.target.value || null }) }, h('option', { value: '' }, 'The one in Settings'), ...state.connections.map((c) => h('option', { value: c.id, selected: c.id === chat.connectionId }, `${c.name}${c.model ? ` (${c.model})` : ''}`)))),
-      state.settings.adult.enabled && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chat.adult && !chat.adultBlock, disabled: !!chat.adultBlock, onchange: async (e) => { await patch({ adult: e.target.checked }); drawDesk(); } }),
+      pictureDesk(),
+      state.settings.adult.enabled && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chat.adult && !chat.adultBlock, disabled: !!chat.adultBlock, onchange: async (e) => { await patch({ adult: e.target.checked }); draw(false); drawDesk(); } }),
         h('span', {}, 'Allow explicit content in this scene', h('span', { class: 'soft small', style: 'display:block' }, chat.adultBlock ?? 'Uses your connection for adult scenes'))),
       field('Scene title', h('input', { type: 'text', value: chat.title, onchange: async (e) => { await patch({ title: e.target.value.trim() || chat.title }); title.textContent = chat.title; } })));
   }

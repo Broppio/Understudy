@@ -30,6 +30,14 @@ To host it elsewhere instead: put the contents of `public` on any web host with 
 
 The two do not sync by themselves. Use Save a backup on one and Restore on the other.
 
+## Watch characters play together
+
+Start a scene and choose "I will watch the AI play everyone", then pick two or more characters. Press Play for 1, 3, 5 or 10 turns. Type something to make it happen in the story, such as "the lights go out". Under Direction, You play lets you step into a role or back out at any time. Every turn is one request to your AI, so long runs cost more on paid services.
+
+## Pictures
+
+Connect an image service in Settings: OpenRouter, OpenAI, a similar service, or Stable Diffusion on your computer (AUTOMATIC1111 or Forge, started with `--api`). Pictures are off in every scene until you allow them there. Then press Draw this under a turn. Each scene has its own limit, 10 unless you change it. Pictures are never explicit, are not available while explicit content is on, and are never made of real people.
+
 ## Writing tips
 
 - Put `*actions*` in asterisks and write speech as plain text.

@@ -2,6 +2,7 @@ import { Store } from './store.js';
 import * as P from './providers.js';
 import * as Q from './prompts.js';
 import { research } from './research.js';
+import { IMAGE_KINDS, draw, writePrompt, listImageModels } from './images.js';
 import { importCard, exportCard, fromBase64 } from './cards.js';
 
 export class HttpError extends Error {
@@ -47,15 +48,33 @@ export function createCore({ disk, localApps, canDetect = true }) {
   // Chats keep a copy of each character, so a scene still opens after one is deleted.
   const person = (chat, id) => db.characters.get(id) ?? chat.people?.[id];
   const castOf = (chat) => chat.castIds.map((id) => person(chat, id)).filter(Boolean);
-  const youOf = (chat) => person(chat, chat.youId) ?? { name: 'You' };
+  const youOf = (chat) => (chat.youId ? person(chat, chat.youId) ?? { name: 'You' } : null); // null: the user is watching
 
-  const blockFor = (chat) => Q.adultBlock(db.settings, db.connections, [...castOf(chat), youOf(chat)]);
+  const blockFor = (chat) => Q.adultBlock(db.settings, db.connections, [...castOf(chat), youOf(chat)].filter(Boolean));
+
+  // Pictures: off in every scene until the user turns them on there, and capped.
+  const picturesOf = (chat) => ({ on: false, limit: 10, used: 0, style: '', ...chat.pictures });
+  function pictureBlock(chat) {
+    if (!db.settings.images) return 'Connect an image service in Settings first.';
+    if (chat.adult) return 'Pictures are not available while explicit content is on in this scene.';
+    const real = [...castOf(chat), youOf(chat)].find((c) => c?.realPerson);
+    if (real) return `${real.name} is a real person, so this scene has no pictures.`;
+    return null;
+  }
+
+  // Delete saved pictures, except any that another scene (such as a branch) still shows.
+  function dropPictures(messages) {
+    const ids = messages.flatMap((m) => m.pictures ?? []).map((p) => p.id);
+    if (!ids.length) return;
+    const kept = new Set([...db.chats.values()].flatMap((c) => c.messages.flatMap((m) => m.pictures ?? [])).map((p) => p.id));
+    for (const id of ids) if (!kept.has(id)) disk.remove(`pictures/${id}`);
+  }
 
   function chatView(chat) {
     return {
       ...chat, cast: castOf(chat), you: youOf(chat),
       world: db.worlds.get(chat.worldId) ?? null, scenario: db.scenarios.get(chat.scenarioId) ?? null,
-      adultBlock: blockFor(chat), busy: busy.has(chat.id),
+      adultBlock: blockFor(chat), pictures: picturesOf(chat), pictureBlock: pictureBlock(chat), busy: busy.has(chat.id),
     };
   }
 
@@ -63,17 +82,26 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const last = chat.messages.at(-1);
     return {
       id: chat.id, title: chat.title, updatedAt: chat.updatedAt, count: chat.messages.length,
-      cast: castOf(chat).map((c) => c.id), names: castOf(chat).map((c) => c.name), you: youOf(chat).name,
+      cast: castOf(chat).map((c) => c.id), names: castOf(chat).map((c) => c.name), you: youOf(chat)?.name ?? null,
       world: db.worlds.get(chat.worldId)?.name ?? '',
       last: last ? Q.activeText(last).replace(/\[\[.*?\]\]/g, '').replace(/\*/g, '').trim().slice(0, 160) : '',
     };
   }
 
+  const publicImages = () => { const i = db.settings.images; return i && { kind: i.kind, baseUrl: i.baseUrl, model: i.model, hasKey: !!imageKey(i) }; };
+  // An image service at the same address as a text connection can share its key.
+  function imageKey(i) {
+    if (i.apiKey) return i.apiKey;
+    const origin = new URL(i.baseUrl).origin;
+    return [...db.connections.values()].find((c) => c.apiKey && new URL(c.baseUrl).origin === origin)?.apiKey ?? '';
+  }
+  const imageConn = () => ({ ...must(db.settings.images, 'Connect an image service in Settings first.', 400), apiKey: imageKey(db.settings.images) });
+
   const state = () => ({
     characters: [...db.characters.values()], worlds: [...db.worlds.values()], scenarios: [...db.scenarios.values()],
     connections: [...db.connections.values()].map(publicConn),
     chats: [...db.chats.values()].map(chatSummary).sort((a, b) => b.updatedAt - a.updatedAt),
-    settings: { theme: db.settings.theme, adult: db.settings.adult, connectionId: defaultConn()?.id ?? null }, kinds: P.KINDS,
+    settings: { images: publicImages(), theme: db.settings.theme, adult: db.settings.adult, connectionId: defaultConn()?.id ?? null }, kinds: P.KINDS,
   });
 
   // ---------- Scenes ----------
@@ -82,9 +110,12 @@ export function createCore({ disk, localApps, canDetect = true }) {
 
   function startChat(body) {
     const scenario = body.scenarioId ? must(db.scenarios.get(body.scenarioId), 'That scenario no longer exists.') : null;
-    const castIds = [...new Set(body.castIds ?? scenario?.castIds ?? [])].filter((id) => db.characters.has(id));
-    const youId = body.youId ?? scenario?.youId;
-    const you = must(db.characters.get(youId), 'Choose the character you want to play.', 400);
+    const watch = !!body.watch;
+    const lead = db.characters.get(scenario?.youId); // who the scenario was written around
+    const castIds = [...new Set(body.castIds ?? [...(scenario?.castIds ?? []), watch && scenario?.youId])].filter((id) => db.characters.has(id));
+    const youId = watch ? null : body.youId ?? scenario?.youId;
+    const you = watch ? null : must(db.characters.get(youId), 'Choose the character you want to play.', 400);
+    if (watch && castIds.length < 2) throw new HttpError(400, 'Choose at least two characters to watch.');
     const cast = castIds.filter((id) => id !== youId).map((id) => db.characters.get(id));
     const worldId = body.worldId !== undefined ? body.worldId : scenario?.worldId;
     if (!cast.length && !worldId && !scenario) throw new HttpError(400, 'Choose at least one character or a world.');
@@ -92,10 +123,13 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const chat = {
       title: String(body.title || scenario?.name || cast.map((c) => c.name).join(', ') || db.worlds.get(worldId)?.name || 'New scene').slice(0, 120),
       scenarioId: scenario?.id ?? null, worldId: worldId || null, castIds: cast.map((c) => c.id), youId,
-      people: Object.fromEntries([...cast, you].map((c) => [c.id, copy(c)])),
+      people: Object.fromEntries([...cast, you].filter(Boolean).map((c) => [c.id, copy(c)])),
       length: 'medium', note: String(body.note ?? ''), facts: '', memory: { text: '', through: null }, adult: false, connectionId: null, messages: [],
+      lead: watch ? lead?.name ?? null : null, pictures: { on: body.pictures === true, limit: 10, used: 0, style: '' },
     };
-    const opening = Q.fillOpening(body.opening || scenario?.opening || cast[0]?.greeting || '', you.name, cast[0]?.name ?? '').trim();
+    // A watched scene uses the scenario's opening only if the person it is written around is present.
+    const written = watch ? (lead && castIds.includes(lead.id) ? scenario.opening : '') : scenario?.opening || cast[0]?.greeting;
+    const opening = Q.fillOpening(body.opening || written || '', you?.name ?? lead?.name ?? 'someone', cast[0]?.name ?? '').trim();
     if (opening) {
       const speaker = scenario || body.opening ? null : cast[0];
       chat.messages.push(message('ai', speaker?.id ?? null, speaker?.name ?? 'Narrator', opening));
@@ -141,6 +175,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const mode = ['reply', 'regenerate', 'continue', 'suggest'].includes(body.mode) ? body.mode : 'reply';
     const cast = castOf(chat);
     const you = youOf(chat);
+    if (!you && mode === 'suggest') throw new HttpError(400, 'You are watching this scene. Step into a role first.');
     const world = db.worlds.get(chat.worldId);
     const adult = chat.adult && !blockFor(chat);
     const conn = adult ? Q.adultConnection(db.settings, db.connections) : db.connections.get(chat.connectionId) ?? defaultConn();
@@ -160,7 +195,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const recent = Q.transcript(source.slice(-4));
     const lore = Q.triggeredLore(world, recent);
     const system = Q.sceneSystem({ cast, you, world, scenario: db.scenarios.get(chat.scenarioId), chat, adult });
-    const tail = Q.turnDirective({ mode, speaker, cast, you, chat, lore });
+    const tail = Q.turnDirective({ mode, speaker, cast, you, chat, lore, quiet: quietOne(cast, source) });
     const reserve = Math.min(2048, ctx.contextTokens * 0.2);
     const room = ctx.contextTokens - Q.estimateTokens(system + tail + Q.memoryText(chat)) - reserve;
     const history = await keepMemory(chat, ctx, Math.max(600, room), [...unsummarised(chat, source)], signal, (text) => send({ type: 'status', text }));
@@ -176,7 +211,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
       let s = P.stripThinking(t);
       if (mode === 'suggest') return s.replace(/^\s*\[\[[^\]]*\]\]\s*/, '').split('[[')[0]; // only the user's own part
       // Hold back an unfinished tag at the very end while streaming.
-      s = Q.cutAtUser(s, you.name).text;
+      s = Q.cutAtUser(s, you?.name).text;
       return s;
     };
     try {
@@ -185,7 +220,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
         raw += part.text;
         text = tidy(raw);
         if (text) send({ type: 'text', text: text.replace(/\[\[?[^\]]*$/, '') });
-        if (mode !== 'suggest' && Q.cutAtUser(P.stripThinking(raw), you.name).cut && text) { inner.abort(); break; }
+        if (mode !== 'suggest' && Q.cutAtUser(P.stripThinking(raw), you?.name).cut && text) { inner.abort(); break; }
       }
     } catch (e) {
       if (!req.signal.aborted) failure = e;
@@ -210,6 +245,38 @@ export function createCore({ disk, localApps, canDetect = true }) {
     }
     if (failure) throw failure;
     if (!text && !signal.aborted) throw new HttpError(502, 'The AI sent back an empty reply. Try again.');
+    return { chat };
+  }
+
+  // Someone in the cast who has not spoken lately, so groups don't narrow to two voices.
+  function quietOne(cast, messages) {
+    if (cast.length < 3 || messages.length < 4) return null;
+    const recent = Q.transcript(messages.slice(-4)).toLowerCase();
+    return cast.find((c) => !recent.includes(`[[${c.name.toLowerCase()}]]`))?.name ?? null;
+  }
+
+  async function makePicture(chat, messageId, send, signal) {
+    const pics = picturesOf(chat);
+    if (!pics.on) throw new HttpError(400, 'Turn on pictures for this scene first.');
+    const why = pictureBlock(chat);
+    if (why) throw new HttpError(400, why);
+    if (pics.used >= pics.limit) throw new HttpError(400, `This scene has used all ${pics.limit} of its pictures. You can raise the limit under Direction.`);
+    const at = chat.messages.findIndex((m) => m.id === messageId);
+    must(at >= 0, 'That turn no longer exists.');
+    const msg = chat.messages[at];
+    const conn = must(db.connections.get(chat.connectionId) ?? defaultConn(), 'Connect an AI in Settings first.', 400);
+    send({ type: 'status', text: 'Composing the picture' });
+    const prompt = await writePrompt({ ...conn, contextTokens: Number(conn.contextTokens) || P.KINDS[conn.kind].contextTokens },
+      { cast: castOf(chat), you: youOf(chat), world: db.worlds.get(chat.worldId), messages: chat.messages.slice(Math.max(0, at - 2), at + 1), style: pics.style }, signal);
+    send({ type: 'status', text: 'Drawing. This can take a minute' });
+    const src = await draw(imageConn(), prompt, signal);
+    signal.throwIfAborted();
+    if (!db.chats.has(chat.id)) return { chat: null };
+    const id = crypto.randomUUID();
+    disk.write(`pictures/${id}`, { src });
+    msg.pictures = [...(msg.pictures ?? []), { id, prompt }];
+    chat.pictures = { ...picturesOf(chat), used: picturesOf(chat).used + 1 };
+    db.saveChat(chat);
     return { chat };
   }
 
@@ -283,7 +350,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const people = cast.map((c) => save('characters', c));
     const me = save('characters', you);
     const scenario = db.put('scenarios', { ...clean('scenarios', sc), worldId: w.id, castIds: people.map((c) => c.id), youId: me.id });
-    return { chat: startChat({ scenarioId: scenario.id }), problems };
+    return { chat: startChat({ scenarioId: scenario.id, watch: body.watch, pictures: body.pictures }), problems };
   }
 
   const worldBrief = (w) => `The world:\n${w.name}. ${w.overview ?? ''}\n${w.rules ?? ''}\nPlaces and people: ${(w.lore ?? []).map((l) => l.title).join(', ')}`;
@@ -307,9 +374,26 @@ export function createCore({ disk, localApps, canDetect = true }) {
       db.saveSettings();
       return json(state().settings);
     }
+    if (a === 'images') {
+      if (m === 'GET') return json(await listImageModels(imageConn()));
+      if (m === 'DELETE') db.settings.images = null;
+      else if (m === 'PUT') {
+        const old = db.settings.images;
+        must(IMAGE_KINDS.includes(body.kind), 'Choose a type of image service.', 400);
+        const x = { kind: body.kind, baseUrl: String(body.baseUrl ?? '').trim(), model: String(body.model ?? '').trim(), apiKey: String(body.apiKey ?? '').trim() };
+        let u;
+        try { u = new URL(x.baseUrl); } catch { /* checked below */ }
+        must(u && /^https?:$/.test(u.protocol), 'The address must start with http:// or https://.', 400);
+        if (!x.apiKey && old && new URL(old.baseUrl).origin === u.origin) x.apiKey = old.apiKey;
+        db.settings.images = x;
+      } else throw new HttpError(405, 'Not supported.');
+      db.saveSettings();
+      return json(publicImages());
+    }
     if (key === 'GET detect') return json(canDetect ? await P.detectLocal(localApps) : []);
     if (key === 'GET export') {
       const data = { understudy: 1, ...Object.fromEntries(['characters', 'worlds', 'scenarios', 'chats'].map((k) => [k, [...db[k].values()]])) };
+      data.chats = data.chats.map((ch) => ({ ...ch, messages: ch.messages.map(({ pictures, ...x }) => x) })); // pictures are too large for a backup
       return { file: JSON.stringify(data), name: 'understudy-backup.json' };
     }
     if (key === 'POST import') return json(importFile(body));
@@ -345,6 +429,21 @@ export function createCore({ disk, localApps, canDetect = true }) {
         if (m === 'PUT') {
           Object.assign(chat, pick(body, ['title', 'note', 'facts', 'length', 'adult', 'connectionId', 'worldId']));
           if (body.memoryText !== undefined) chat.memory.text = String(body.memoryText);
+          if (body.pictures) {
+            const p = picturesOf(chat);
+            if (body.pictures.on !== undefined) p.on = body.pictures.on === true;
+            if (body.pictures.limit !== undefined) p.limit = Math.min(50, Math.max(1, Math.round(Number(body.pictures.limit)) || 10));
+            if (body.pictures.style !== undefined) p.style = String(body.pictures.style).slice(0, 200);
+            chat.pictures = p;
+          }
+          // Step into a role, or out of it (null) to watch. Whoever you leave is played by the AI.
+          if (body.youId !== undefined && body.youId !== chat.youId) {
+            idle(chat);
+            const next = body.youId ? must(person(chat, body.youId), 'That character no longer exists.') : null;
+            chat.castIds = [...new Set([...chat.castIds, chat.youId])].filter((x) => x && x !== next?.id);
+            chat.youId = next?.id ?? null;
+            if (next) { const { portrait, references, ...copy } = next; chat.people[next.id] = copy; }
+          }
           if (body.castIds) {
             idle(chat);
             chat.castIds = body.castIds.filter((x) => x !== chat.youId && person(chat, x));
@@ -369,8 +468,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
         idle(chat);
         if (m === 'POST') {
           const text = must(String(body.text ?? '').trim(), 'Write something first.', 400);
-          const you = youOf(chat);
-          chat.messages.push(message('user', chat.youId, you.name, text));
+          chat.messages.push(message('user', chat.youId, youOf(chat)?.name ?? 'Direction', text));
         } else {
           const at = chat.messages.findIndex((x) => x.id === sub);
           must(at >= 0, 'That turn no longer exists.');
@@ -379,21 +477,35 @@ export function createCore({ disk, localApps, canDetect = true }) {
             if (body.text !== undefined) msg.variants[msg.active] = must(String(body.text).trim(), 'A turn cannot be empty.', 400);
             if (Number.isInteger(body.active) && msg.variants[body.active] !== undefined) msg.active = body.active;
           } else if (m === 'DELETE') {
+            const before = chat.messages;
             chat.messages = query.get('after') === '1' ? chat.messages.slice(0, at) : chat.messages.filter((x) => x !== msg);
+            dropPictures(before.filter((x) => !chat.messages.includes(x)));
             forgetIfCut(chat);
           } else throw new HttpError(405, 'Not supported.');
         }
         db.saveChat(chat);
         return json(chatView(chat));
       }
-      if (c === 'generate' && m === 'POST') {
+      if (c === 'pictures' && sub) {
+        const owner = must(chat.messages.find((x) => x.pictures?.some((p) => p.id === sub)), 'That picture no longer exists.');
+        if (m === 'GET') return json(must(await disk.read(`pictures/${sub}`), 'That picture could not be found.'));
+        if (m === 'DELETE') {
+          const gone = owner.pictures.filter((p) => p.id === sub);
+          owner.pictures = owner.pictures.filter((p) => p.id !== sub);
+          dropPictures([{ pictures: gone }]);
+          db.saveChat(chat);
+          return json(chatView(chat));
+        }
+      }
+      if ((c === 'generate' || c === 'picture') && m === 'POST') {
         idle(chat);
         return { run: async (send, signal) => {
           idle(chat);
           const ctl = new AbortController();
           busy.set(chat.id, ctl);
           try {
-            const out = await generate(chat, body, send, AbortSignal.any([signal, ctl.signal]));
+            const both = AbortSignal.any([signal, ctl.signal]);
+            const out = c === 'picture' ? await makePicture(chat, body.messageId, send, both) : await generate(chat, body, send, both);
             busy.delete(chat.id);
             return out.chat ? { chat: chatView(chat) } : out;
           } finally { busy.delete(chat.id); }
@@ -416,8 +528,10 @@ export function createCore({ disk, localApps, canDetect = true }) {
       }
     }
     if ((FIELDS[a] || a === 'chats') && m === 'DELETE' && id && !c) {
+      const old = must(db[a].get(id), 'That no longer exists.');
       if (a === 'chats') abortBusy(id);
-      must(db.remove(a, id), 'That no longer exists.');
+      db.remove(a, id);
+      if (a === 'chats') dropPictures(old.messages);
       return json({ ok: true });
     }
     throw new HttpError(404, 'Not found.');

@@ -19,6 +19,7 @@
   color-scheme:light;
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{height:100%;margin:0}
 body{display:grid;grid-template-columns:212px minmax(0,1fr);background:var(--stage);color:var(--text);font:400 16px/1.5 var(--ui)}
 main{overflow-y:auto;height:100dvh;outline:none}
@@ -133,6 +134,12 @@ textarea{resize:vertical;line-height:1.55;field-sizing:content;min-height:70px;m
 .part em{color:var(--soft)}
 .part.narr{grid-template-columns:minmax(0,1fr)}
 .part.narr .lines{border:0;padding:0 0 0 156px}
+figure{margin:0 0 14px;padding-left:176px}
+figure img{display:block;width:min(440px,100%);min-height:60px;border-radius:6px;background:var(--flat)}
+figure .tools{padding:6px 0 0}
+.part.direction .who{color:var(--lamp)}
+.part.direction .lines{border-left-style:dashed;border-color:var(--lamp);font-style:italic}
+.btn[aria-pressed=true]{border-color:var(--lamp);box-shadow:inset 0 0 0 1px var(--lamp)}
 .tools{display:flex;flex-wrap:wrap;gap:2px 14px;padding-left:176px;font-family:var(--ui);opacity:0;transition:opacity .12s}
 .turn:hover .tools,.turn:focus-within .tools,.turn.last .tools{opacity:1}
 .swipe{display:inline-flex;align-items:center;gap:4px;font-size:14px;color:var(--soft)}
@@ -187,7 +194,7 @@ dialog p{margin:10px 0 18px}
   .part .who .face{margin:0;width:30px;height:30px;font-size:15px}
   .part .lines{padding-left:14px}
   .part.narr .lines{padding-left:0}
-  .tools,.status{padding-left:0}
+  .tools,.status,figure{padding-left:0}
   .head{grid-template-columns:96px minmax(0,1fr);gap:16px}
   .head .face.l{font-size:54px}
   .two{grid-template-columns:1fr}

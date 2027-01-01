@@ -41,7 +41,7 @@ function headers(conn) {
   return h;
 }
 
-async function call(conn, path, { body, signal, extraHeaders } = {}) {
+export async function call(conn, path, { body, signal, extraHeaders } = {}) {
   if (inBrowser && location.protocol === 'https:' && conn.baseUrl.startsWith('http:')) {
     throw new ProviderError('A phone running on its own can only use addresses that start with https://. To use AI on your computer, connect this phone to your computer instead.');
   }

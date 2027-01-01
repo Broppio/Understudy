@@ -19,8 +19,12 @@ export async function mock(script = {}) {
     const body = raw ? JSON.parse(raw) : null;
     seen.push({ url: req.url, headers: req.headers, body });
     if (req.url.startsWith('/api/tags')) return res.end(JSON.stringify({ models: [{ name: 'llama-test' }] }));
+    if (req.url.includes('sd-models')) return res.end(JSON.stringify([{ title: 'dream.safetensors' }]));
     if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'model-b' }, { id: 'model-a' }] }));
     if (script.status) { res.writeHead(script.status); return res.end(JSON.stringify({ error: { message: 'nope' } })); }
+    if (req.url.includes('txt2img')) return res.end(JSON.stringify({ images: [script.png] }));
+    if (req.url.includes('images/generations')) return res.end(JSON.stringify({ data: [{ b64_json: script.png }] }));
+    if (body.modalities) return res.end(JSON.stringify({ choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${script.png}` } }] } }] }));
     const schema = body.output_config?.format?.schema ?? body.format ?? body.response_format?.json_schema?.schema;
     if (schema && script.rejectSchema && body.response_format) { res.writeHead(400); return res.end('{"error":"no schemas"}'); }
     const all = JSON.stringify(body);

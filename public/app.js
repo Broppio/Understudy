@@ -21,7 +21,7 @@ function drawNav(at) {
 let leave = null;
 async function route() {
   if (leave) { leave(); leave = null; }
-  const [, name = 'scenes', id, extra] = decodeURIComponent(location.hash || '#/scenes').split('/');
+  const [, name = 'scenes', id, extra, more] = decodeURIComponent(location.hash || '#/scenes').split('/');
   await refresh();
   document.documentElement.dataset.theme = state.settings.theme;
   const pages = { scenes, characters: list('characters'), worlds: list('worlds'), scenarios: list('scenarios'), settings, new: newScene, create: createPage, chat: null };
@@ -34,7 +34,7 @@ async function route() {
     const item = id === 'new' ? {} : state[name].find((x) => x.id === id);
     if (!item) return go(name);
     node = editor(name, item);
-  } else node = (pages[name] ?? scenes)(id, extra);
+  } else node = (pages[name] ?? scenes)(id, extra, more);
   main.replaceChildren(node);
   main.scrollTo(0, 0);
   node.dispatchEvent(new Event('shown'));
@@ -86,7 +86,7 @@ function scenes() {
           h('a', { href: `#/chat/${c.id}` },
             h('div', { class: 'faces' }, ...c.cast.slice(0, 3).map((id, i) => face(state.characters.find((x) => x.id === id) ?? { id, name: c.names[i] }))),
             h('div', { style: 'min-width:0' }, h('h3', {}, c.title), h('p', {}, c.last || 'Nothing said yet'),
-              h('p', { class: 'small' }, `You are ${c.you}. ${c.count} turns, ${ago(c.updatedAt)}`))),
+              h('p', { class: 'small' }, `${c.you ? `You are ${c.you}` : 'You are watching'}. ${c.count} turns, ${ago(c.updatedAt)}`))),
           h('button', { class: 'link', 'aria-label': `Delete ${c.title}`, onclick: async () => {
             if (await ask(`Delete "${c.title}"?`, 'The whole scene and its memory will be gone.', 'Delete scene')) { await api('DELETE', `chats/${c.id}`); route(); }
           } }, 'Delete'))))
@@ -147,11 +147,21 @@ function importButton(label = 'Import a file') {
 
 const drafts = new Map(); // a generated draft waits here until it is saved
 
+const SIDES = [[false, 'I will play someone'], [true, 'I will watch the AI play everyone']];
+const sides = (v, redraw) => h('div', { class: 'field', role: 'group', 'aria-label': 'Your part' }, h('span', { class: 'label' }, 'Your part'), h('div', { class: 'row' }, ...SIDES.map(([watch, label]) => h('button', { type: 'button', class: 'btn', 'aria-pressed': String(v.watch === watch), onclick: () => {
+  if (watch && !v.watch && v.youId && !v.castIds.includes(v.youId)) v.castIds = [...v.castIds, v.youId]; // the AI takes over your role
+  if (watch) v.youId = null;
+  v.watch = watch;
+  redraw();
+} }, label))));
+const pictureCheck = (v) => check('Allow pictures in this scene', v, 'pictures', state.settings.images ? 'Up to 10, and only when you ask for one. You can change this during the scene.' : 'Needs an image service, which you can connect in Settings.');
+
 function pickers(values, { you = true, cast = true } = {}) {
   const world = h('select', { onchange: (e) => { values.worldId = e.target.value || null; } },
     h('option', { value: '' }, 'None, or let the AI decide'), ...state.worlds.map((w) => h('option', { value: w.id, selected: values.worldId === w.id }, w.name)));
   const who = h('div');
   const draw = () => {
+    const you_ = you && !values.watch;
     const people = [...state.characters].sort((a, b) => a.name.localeCompare(b.name));
     who.replaceChildren(
       cast && h('div', { class: 'field', role: 'group', 'aria-label': 'Played by the AI' }, h('span', { class: 'label' }, 'Played by the AI'),
@@ -159,7 +169,7 @@ function pickers(values, { you = true, cast = true } = {}) {
           values.castIds = values.castIds.includes(c.id) ? values.castIds.filter((x) => x !== c.id) : [...values.castIds, c.id];
           draw();
         } }, face(c), c.name)))),
-      you && h('div', { class: 'field', role: 'group', 'aria-label': 'Played by you' }, h('span', { class: 'label' }, 'Played by you'),
+      you_ && h('div', { class: 'field', role: 'group', 'aria-label': 'Played by you' }, h('span', { class: 'label' }, 'Played by you'),
         h('div', { class: 'picks' }, ...people.map((c) => h('button', { type: 'button', class: 'pick', 'aria-pressed': String(values.youId === c.id), onclick: () => {
           values.youId = values.youId === c.id ? null : c.id;
           values.castIds = values.castIds.filter((x) => x !== c.id);
@@ -180,9 +190,12 @@ const CREATE = {
 function createPage(kind) {
   if (!CREATE[kind]) return scenes();
   const [title, sub, label, hint] = CREATE[kind];
-  const v = { request: sessionStorage.getItem('request') ?? '', source: '', wiki: '', notes: '', lookup: kind !== 'scenario', castIds: [], youId: null, worldId: null };
+  const v = { watch: false, pictures: false, request: sessionStorage.getItem('request') ?? '', source: '', wiki: '', notes: '', lookup: kind !== 'scenario', castIds: [], youId: null, worldId: null };
   sessionStorage.removeItem('request');
   const status = h('div');
+  const parts = h('div');
+  const drawParts = () => parts.replaceChildren(sides(v, drawParts), pictureCheck(v));
+  drawParts();
   const button = h('button', { class: 'btn main' }, kind === 'scene' ? 'Build the scene' : `Create the ${kind}`);
   const stop = h('button', { class: 'btn', hidden: true }, 'Stop');
   let ctl;
@@ -197,6 +210,7 @@ function createPage(kind) {
     (kind === 'scene' || kind === 'scenario') && (kind === 'scenario'
       ? h('div', {}, ...pickers(v))
       : h('details', { class: 'field' }, h('summary', {}, 'Use characters or a world I already have'), h('div', { style: 'margin-top:14px' }, ...pickers(v)))),
+    kind === 'scene' && parts,
     field('Notes the AI must follow', textArea(v, 'notes', { rows: 2, placeholder: 'Facts, corrections or limits. These beat everything else.' })),
     status, h('div', { class: 'row' }, button, stop));
   node.classList.add('narrow');
@@ -319,6 +333,7 @@ function editor(coll, saved) {
         if (coll === 'scenarios' && r.youId) { const c = await api('POST', 'chats', { scenarioId: r.id }); return go(`chat/${c.id}`); }
         go(`new/${coll}/${r.id}`);
       }) }, 'Save and start a scene'),
+      coll === 'scenarios' && h('button', { class: 'btn', onclick: guard(async () => { const r = await save(); go(`new/scenarios/${r.id}/watch`); }) }, 'Watch it'),
       coll === 'characters' && v.id && h('button', { class: 'btn', onclick: guard(() => download(`characters/${v.id}/card`, `${v.name}.json`)) }, 'Export'),
       !v.id && draft && h('button', { class: 'btn danger', onclick: () => { drafts.delete(coll); go(coll); } }, 'Discard'),
       v.id && h('button', { class: 'btn danger', onclick: guard(async () => {
@@ -339,16 +354,22 @@ async function shrink(file) {
 
 // ---------- New scene ----------
 
-function newScene(coll, id) {
+function newScene(coll, id, extra) {
   const sc = coll === 'scenarios' && state.scenarios.find((s) => s.id === id);
-  const v = { castIds: coll === 'characters' ? [id] : sc ? [...sc.castIds] : [], worldId: coll === 'worlds' ? id : sc?.worldId ?? null, youId: sc?.youId ?? null, scenarioId: sc?.id, opening: '', note: '' };
-  const page = pageOf('Start a scene', 'Choose who the AI plays and who you play. With a world and no cast, the AI plays everyone you meet.',
-    ...pickers(v),
+  const v = { watch: false, pictures: false, castIds: coll === 'characters' ? [id] : sc ? [...sc.castIds] : [], worldId: coll === 'worlds' ? id : sc?.worldId ?? null, youId: sc?.youId ?? null, scenarioId: sc?.id, opening: '', note: '' };
+  if (extra === 'watch') { v.watch = true; if (v.youId) v.castIds.push(v.youId); v.youId = null; }
+  const who = h('div');
+  const drawWho = () => who.replaceChildren(sides(v, drawWho), ...pickers(v));
+  drawWho();
+  const page = pageOf('Start a scene', 'Play a character yourself, or choose a group and watch the AI play them together.',
+    who,
     !state.characters.length && h('div', { class: 'notice' }, 'You need a character to play. ', h('a', { href: '#/create/character' }, 'Create a character')),
     field('How does it open?', textArea(v, 'opening', { rows: 3, placeholder: 'Optional. Otherwise the first character opens with their own line.' })),
     field('Direction for the AI', textArea(v, 'note', { rows: 2, placeholder: 'Optional. For example: slow burn, lots of dialogue, present tense.' })),
+    pictureCheck(v),
     h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => {
-      if (!v.youId) return toast('Choose the character you want to play');
+      if (v.watch && v.castIds.length < 2) return toast('Choose at least two characters to watch');
+      if (!v.watch && !v.youId) return toast('Choose the character you want to play');
       try { const c = await api('POST', 'chats', v); go(`chat/${c.id}`); } catch (e) { toast(e.message); }
     } }, 'Start the scene')));
   page.classList.add('narrow');
@@ -384,6 +405,36 @@ function phoneSection() {
   };
   api('GET', 'phone').then(draw).catch(() => box.closest('section')?.remove()); // not offered on the phone itself
   return h('section', {}, h('h2', {}, 'Use on your phone'), box);
+}
+
+const IMAGE_PRESETS = [['OpenRouter', 'openrouter', 'https://openrouter.ai/api/v1'], ['OpenAI', 'openai', 'https://api.openai.com/v1'],
+  ['Stable Diffusion on this computer', 'sd', 'http://127.0.0.1:7860'], ['Another service', 'openai', '']].filter((p) => !standalone || !p[2].startsWith('http:'));
+
+function imageSection() {
+  const now = state.settings.images;
+  const box = h('div');
+  const edit = (v, name) => {
+    const models = h('datalist', { id: 'image-models' });
+    const note = h('p', { class: 'soft small', role: 'status', style: 'margin:0 0 16px' });
+    const persist = () => api('PUT', 'images', v);
+    const shared = state.connections.some((c) => c.hasKey && v.baseUrl && c.baseUrl.split('/')[2] === v.baseUrl.split('/')[2]);
+    box.replaceChildren(
+      field('Address', textInput(v, 'baseUrl'), v.kind === 'sd' ? 'Works with AUTOMATIC1111 and Forge. Start them with the --api option.' : 'The service must have an OpenAI-style image API.'),
+      v.kind !== 'sd' && field('API key', h('input', { type: 'password', autocomplete: 'off', placeholder: now?.hasKey || shared ? 'Saved. Type to replace it' : 'Paste your key', oninput: (e) => { v.apiKey = e.target.value; } }), shared ? `Leave empty to use the key from your ${name} connection.` : null),
+      field('Image model', textInput(v, 'model', { list: 'image-models' }), v.kind === 'sd' ? 'Leave empty to use whichever model is loaded.' : null), models, note,
+      h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => { try { await persist(); toast('Image service saved'); route(); } catch (e) { note.textContent = e.message; } } }, 'Save image service'),
+        h('button', { class: 'btn', onclick: async () => {
+          note.textContent = 'Asking the service';
+          try { await persist(); const m = await api('GET', 'images'); models.replaceChildren(...m.map((x) => h('option', { value: x }))); note.textContent = m.length ? `It works. Image models found: ${m.length}. Click the model box to choose.` : 'It works, but there are no image models.'; } catch (e) { note.textContent = e.message; }
+        } }, 'Test and list models'), h('button', { class: 'btn', onclick: () => route() }, 'Cancel')));
+  };
+  const show = () => box.replaceChildren(now
+    ? h('div', { class: 'row end' }, h('span', { style: 'overflow-wrap:anywhere' }, `${now.baseUrl.split('/')[2]}${now.model ? `, ${now.model}` : ''}`), h('span', { class: 'row' },
+      h('button', { class: 'link', onclick: () => edit({ kind: now.kind, baseUrl: now.baseUrl, model: now.model, apiKey: '' }, 'existing') }, 'Edit'),
+      h('button', { class: 'link', onclick: async () => { await api('DELETE', 'images'); route(); } }, 'Remove')))
+    : h('div', { class: 'row' }, ...IMAGE_PRESETS.map(([name, kind, baseUrl]) => h('button', { class: 'btn', onclick: () => edit({ kind, baseUrl, model: '', apiKey: '' }, name) }, name))));
+  show();
+  return h('section', {}, h('h2', {}, 'Pictures'), h('p', { class: 'soft', style: 'margin-bottom:14px' }, 'Connect a service that can draw. You still switch pictures on in each scene, and each has its own limit. Online services charge for every picture. Pictures are never explicit.'), box);
 }
 
 function settings() {
@@ -458,6 +509,7 @@ function settings() {
       h('p', { style: 'margin:22px 0 10px;font-weight:600' }, 'Connect a service'),
       h('div', { class: 'row' }, ...presets.map(([name, kind, baseUrl]) => h('button', { class: 'btn', onclick: () => edit({ name: baseUrl ? name : '', kind, baseUrl, model: state.kinds[kind].model, adultOk: /127\.0\.0\.1/.test(baseUrl) }) }, name)))),
     form,
+    imageSection(),
     h('section', {}, h('h2', {}, 'Adult content'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.adult.enabled, onchange: (e) => (e.target.checked ? confirmAdult() : put({ adult: { enabled: false } })) }),
         h('span', {}, 'Allow explicit scenes', h('span', { class: 'soft small', style: 'display:block' }, 'Off: romance and mentions are fine, and scenes cut away before anything explicit. On: you can switch it on for a single scene, when everyone in it is a fictional adult.'))),
@@ -466,7 +518,7 @@ function settings() {
         : h('div', { class: 'notice' }, 'None of your connections allow adult content yet. Use one whose terms permit it, or AI running on your computer.'))),
     h('section', {}, h('h2', {}, 'Lighting'), h('div', { class: 'row' }, ...[['dark', 'Lights down'], ['light', 'Lights up']].map(([k, l]) => h('button', { class: 'btn', 'aria-pressed': String(s.theme === k), style: s.theme === k ? 'border-color:var(--lamp)' : '', onclick: () => put({ theme: k }) }, l)))),
     !standalone && phoneSection(),
-    h('section', {}, h('h2', {}, 'Your data'), h('p', { class: 'soft', style: 'margin-bottom:14px' }, `Everything is stored on ${standalone ? 'this phone. Deleting the app deletes it too, so save a backup now and then' : 'the computer running Understudy'}. A backup holds your characters, worlds, scenarios and scenes. It leaves out API keys, and can be restored on another device.`),
+    h('section', {}, h('h2', {}, 'Your data'), h('p', { class: 'soft', style: 'margin-bottom:14px' }, `Everything is stored on ${standalone ? 'this phone. Deleting the app deletes it too, so save a backup now and then' : 'the computer running Understudy'}. A backup holds your characters, worlds, scenarios and scenes. It leaves out API keys and pictures, and can be restored on another device.`),
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => download('export', 'understudy-backup.json').catch((e) => toast(e.message)) }, 'Save a backup'), importButton('Restore or import'))));
   node.classList.add('narrow');
   node.addEventListener('shown', scan);

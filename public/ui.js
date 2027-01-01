@@ -97,18 +97,29 @@ export async function download(path, name) {
   let text;
   if (standalone) text = (await local('GET', path)).file;
   else text = await (await call('GET', path)).text();
-  const file = new File([text], name, { type: 'application/json' });
+  await hand(new File([text], name, { type: 'application/json' }));
+}
+
+async function hand(file) {
   if (matchMedia('(hover:none)').matches && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
   const url = URL.createObjectURL(file);
-  const a = h('a', { href: url, download: name });
+  const a = h('a', { href: url, download: file.name });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 export async function refresh() { Object.assign(state, await api('GET', 'state')); }
 export const go = (to) => { location.hash = `#/${to}`; };
+
+export async function savePicture(src, title) {
+  if (!src) throw new Error('This picture has not loaded yet.');
+  const [head, data] = src.split(',');
+  const blob = new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: head.slice(5).split(';')[0] });
+  const name = `${title.replace(/[^\p{L}\p{N} -]/gu, '').trim() || 'scene'}.${blob.type.split('/')[1].replace('jpeg', 'jpg')}`;
+  await hand(new File([blob], name, { type: blob.type }));
+}
 
 let timer;
 export function toast(text) {

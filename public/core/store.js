@@ -8,6 +8,7 @@ const COLLECTIONS = ['characters', 'worlds', 'scenarios', 'connections', 'chats'
 export const defaultSettings = () => ({
   connectionId: null,
   adult: { enabled: false, connectionId: null },
+  images: null, // {kind, baseUrl, model, apiKey}
   theme: 'dark',
 });
 

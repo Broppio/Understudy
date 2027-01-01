@@ -257,3 +257,70 @@ test('lookup picks the main page unless a version is asked for', () => {
   assert.match(focus(long, 5000), /Dry and patient/);
   assert.ok(focus(long, 5000).length <= 5100 && !focus(long, 5000).includes('Trivia'));
 });
+
+test('watching: the AI plays the whole group, and the user can step in and out', async (t) => {
+  const x = await setup(t, { reply: '[[Ines Calloway]] No.\n\n[[Rowan Mercer]] Yes.' });
+  assert.equal((await x.api('POST', 'chats', { watch: true, castIds: ['starter-char-pell'] })).status, 400);
+  const chat = (await x.api('POST', 'chats', { scenarioId: 'starter-scenario-eleven', watch: true })).body;
+  assert.equal(chat.you, null);
+  assert.equal(chat.cast.length, 3);
+  assert.match(chat.messages[0].variants[0], /Rowan Mercer, you have gone/);
+  await x.api('POST', `chats/${chat.id}/messages`, { text: 'The lamp goes out.' });
+  const done = (await x.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1);
+  assert.match(done.chat.messages.at(-1).variants[0], /Rowan Mercer\]\] Yes/, 'nobody is cut off');
+  const sent = x.ai.seen.at(-1).body.messages;
+  assert.match(sent[0].content, /The user is not in the story/);
+  assert.ok(!sent[0].content.includes("# The user's character"));
+  assert.ok(JSON.stringify(sent).includes('[[Direction]] The lamp goes out.'));
+  assert.equal((await x.events(`chats/${chat.id}/generate`, { mode: 'suggest' })).at(-1).type, 'error');
+  let c = (await x.api('PUT', `chats/${chat.id}`, { youId: 'starter-char-pell' })).body;
+  assert.equal(c.you.name, 'Pell'); assert.equal(c.cast.length, 2);
+  c = (await x.api('PUT', `chats/${chat.id}`, { youId: null })).body;
+  assert.equal(c.you, null); assert.equal(c.cast.length, 3);
+  const noLead = (await x.api('POST', 'chats', { scenarioId: 'starter-scenario-eleven', watch: true, castIds: ['starter-char-pell', 'starter-char-ines'] })).body;
+  assert.equal(noLead.messages.length, 0, 'no opening written around someone absent');
+});
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+for (const kind of ['openai', 'openrouter', 'sd']) {
+  test(`${kind}: pictures are per scene, limited, and cleaned up`, async (t) => {
+    const x = await setup(t, { reply: 'A woman with a lamp in a flooded hall.', png: PNG });
+    const chat = await x.start();
+    const first = chat.messages[0].id;
+    const draw = async (id = chat.id) => (await x.events(`chats/${id}/picture`, { messageId: first })).at(-1);
+    assert.match((await draw()).message, /Turn on pictures/);
+    await x.api('PUT', `chats/${chat.id}`, { pictures: { on: true, limit: 2 } });
+    assert.match((await draw()).message, /Connect an image service/);
+    await x.api('PUT', 'images', { kind, baseUrl: x.ai.url, model: kind === 'sd' ? '' : 'painter', apiKey: 'sk-image' });
+    assert.ok(!JSON.stringify((await x.api('GET', 'state')).body).includes('sk-image'));
+    const done = await draw();
+    assert.equal(done.type, 'done', JSON.stringify(done));
+    const pic = done.chat.messages[0].pictures[0];
+    assert.equal((await x.api('GET', `chats/${chat.id}/pictures/${pic.id}`)).body.src, `data:image/png;base64,${PNG}`);
+    if (kind === 'sd') assert.match(x.ai.seen.at(-1).body.negative_prompt, /nude/);
+    assert.match(JSON.stringify(x.ai.seen.at(-2).body), /fully and ordinarily clothed/);
+    await draw();
+    assert.match((await draw()).message, /used all 2/);
+    assert.equal((await x.start()).pictures.on, false, 'a new scene starts with pictures off');
+    const file = path.join(x.dataDir, 'pictures', `${pic.id}.json`);
+    const copy = (await x.api('POST', `chats/${chat.id}/branch`, { messageId: first })).body;
+    await x.api('DELETE', `chats/${chat.id}`);
+    assert.ok(fs.existsSync(file), 'the branch still shows it');
+    await x.api('DELETE', `chats/${copy.id}`);
+    assert.ok(!fs.existsSync(file));
+  });
+}
+
+test('no pictures of real people or in explicit scenes', async (t) => {
+  const x = await setup(t, { reply: 'x', png: PNG });
+  await x.api('PUT', 'images', { kind: 'sd', baseUrl: x.ai.url });
+  await x.api('PUT', 'settings', { adult: { enabled: true, confirmAge: true } });
+  const chat = await x.start();
+  const on = async (p) => (await x.api('PUT', `chats/${chat.id}`, p)).body.pictureBlock;
+  assert.equal(await on({ pictures: { on: true } }), null);
+  assert.match(await on({ adult: true }), /explicit/);
+  assert.match((await x.events(`chats/${chat.id}/picture`, { messageId: chat.messages[0].id })).at(-1).message, /explicit/);
+  await x.api('PUT', 'characters/starter-char-pell', { realPerson: true });
+  assert.match(await on({ adult: false }), /real person/);
+});
