@@ -1,4 +1,4 @@
-# Builds Understudy.exe and runs it on a real Windows machine.
+# Builds Understudy.exe, then runs that exact file on a real Windows machine.
 name: Build the Windows program
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -17,5 +17,23 @@ jobs:
           node-version: 22.24.0
       - run: npm ci
       - run: node build/make-exe.js win
+      - run: sha256sum dist/Understudy.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Understudy-windows
+          path: dist/Understudy.exe
+  try-on-windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.24.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: Understudy-windows
+          path: dist
+      - run: (Get-FileHash dist/Understudy.exe).Hash
       - run: node build/check-exe.js dist/Understudy.exe
-      - run: Get-FileHash dist/Understudy.exe; (Get-Item dist/Understudy.exe).VersionInfo | Format-List ProductName, FileVersion
