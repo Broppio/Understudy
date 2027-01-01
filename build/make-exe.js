@@ -19,11 +19,12 @@ const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =
 const pub = path.join(root, 'public');
 
 await build({ entryPoints: [path.join(root, 'desktop.js')], bundle: true, platform: 'node', format: 'cjs', target: 'node22', outfile: path.join(out, 'app.cjs') });
+// Relative names in a fixed order, so every computer builds exactly the same program.
 fs.writeFileSync(path.join(out, 'sea.json'), JSON.stringify({
-  main: path.join(out, 'app.cjs'), output: path.join(out, 'app.blob'), disableExperimentalSEAWarning: true,
-  assets: Object.fromEntries(walk(pub).map((f) => [path.relative(pub, f).replaceAll(path.sep, '/'), f])),
+  main: 'app.cjs', output: 'app.blob', disableExperimentalSEAWarning: true,
+  assets: Object.fromEntries(walk(pub).map((f) => [path.relative(pub, f).replaceAll(path.sep, '/'), path.relative(out, f).replaceAll(path.sep, '/')]).sort((a, b) => (a[0] < b[0] ? -1 : 1))),
 }));
-execFileSync(process.execPath, ['--experimental-sea-config', path.join(out, 'sea.json')], { stdio: 'inherit' });
+execFileSync(process.execPath, ['--experimental-sea-config', 'sea.json'], { stdio: 'inherit', cwd: out });
 
 async function officialWindowsNode() {
   const site = `https://nodejs.org/dist/${version}`;
