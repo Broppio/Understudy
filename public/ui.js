@@ -169,3 +169,61 @@ export const textArea = (o, k, props = {}) => h('textarea', { value: o[k] ?? '',
 export const check = (label, o, k, hint) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!o[k], onchange: (e) => { o[k] = e.target.checked; } }),
   h('span', {}, label, hint && h('span', { class: 'soft small', style: 'display:block' }, hint)));
 export const needAI = () => h('div', { class: 'notice' }, 'Connect an AI first. ', h('a', { href: '#/settings' }, 'Open Settings'));
+
+// ---------- Codes ----------
+
+async function copyText(text, box) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* not allowed on this page: fall back */ }
+  box.focus(); box.select(); box.setSelectionRange(0, text.length);
+  return document.execCommand('copy');
+}
+
+function openDialog(d) {
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+
+// Shows the code for something that is saved.
+export async function showCode(coll, id) {
+  let got = await api('GET', `${coll}/${id}/code`);
+  const box = h('textarea', { class: 'code', readonly: true, rows: 5, 'aria-label': 'Code', value: got.code, onfocus: () => box.select() });
+  const size = h('p', { class: 'soft small', role: 'status' });
+  const describe = () => { size.textContent = `${got.code.length.toLocaleString()} characters.${got.code.length > 4000 ? ' Some messaging apps cut off text this long. If yours does, save it as a file and send that.' : ''}`; };
+  describe();
+  const whole = { character: 'It holds the whole character', world: 'It holds the whole world', scenario: 'It holds the scenario with its world and characters', scene: 'It holds the whole scene so far, with its world and characters' }[got.kind];
+  const d = h('dialog', { class: 'wide', 'aria-label': 'Code' }, h('h2', {}, `Code for ${got.name}`),
+    h('p', {}, `${whole}, as last saved. On the other device, choose Use a code.${got.hasPictures ? ' Pictures drawn in the scene are left out.' : ''} Anyone with the code can read what is in it.`),
+    box, size,
+    got.hasPortraits && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: async (e) => {
+      try { got = await api('GET', `${coll}/${id}/code?portraits=${e.target.checked ? 1 : 0}`); box.value = got.code; describe(); } catch (err) { toast(err.message); }
+    } }), h('span', {}, 'Include portraits', h('span', { class: 'soft small', style: 'display:block' }, 'Makes the code much longer'))),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn main', onclick: async (e) => { const b = e.currentTarget; b.textContent = await copyText(got.code, box) ? 'Copied' : 'Select the code and copy it'; } }, 'Copy code'),
+      h('button', { class: 'btn', onclick: () => hand(new File([got.code], `${got.name.replace(/[^\p{L}\p{N} -]/gu, '').trim() || got.kind} code.txt`, { type: 'text/plain' })) }, 'Save as a file'), h('button', { class: 'btn', onclick: () => d.close() }, 'Close')));
+  openDialog(d);
+}
+
+// Takes a code from another device. Nothing already here is changed.
+export function enterCode() {
+  const box = h('textarea', { class: 'code', rows: 5, 'aria-label': 'Code', placeholder: 'US1.', autocapitalize: 'none', autocorrect: 'off', autocomplete: 'off', spellcheck: 'false' });
+  const note = h('p', { class: 'small', role: 'status' });
+  const file = h('input', { type: 'file', accept: '.txt,text/plain', hidden: true, onchange: async () => { if (file.files[0]) { box.value = await file.files[0].text(); file.value = ''; } } });
+  const add = h('button', { class: 'btn main', onclick: async () => {
+    if (!box.value.trim()) return box.focus();
+    add.disabled = true;
+    note.textContent = '';
+    try {
+      const r = await api('POST', 'codes', { code: box.value });
+      const n = Object.values(r.added).reduce((a, b) => a + b, 0);
+      d.close();
+      toast(n ? `Added ${r.name}` : `${r.name} is already here`);
+      go(r.coll === 'chats' ? `chat/${r.id}` : `${r.coll}/${r.id}`);
+    } catch (e) { note.textContent = e.message; }
+    add.disabled = false;
+  } }, 'Add');
+  const d = h('dialog', { class: 'wide', 'aria-label': 'Use a code' }, h('h2', {}, 'Use a code'),
+    h('p', {}, 'Paste a code from another device. It is added next to what you have. Nothing here is replaced or deleted.'), box, file, note,
+    h('div', { class: 'row' }, add, h('button', { class: 'btn', onclick: () => file.click() }, 'Open a code file'), h('button', { class: 'btn', onclick: () => d.close() }, 'Cancel')));
+  openDialog(d);
+}

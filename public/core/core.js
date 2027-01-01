@@ -3,6 +3,7 @@ import * as P from './providers.js';
 import * as Q from './prompts.js';
 import { research } from './research.js';
 import { IMAGE_KINDS, draw, writePrompt, listImageModels } from './images.js';
+import { makeCode, readCode } from './codes.js';
 import { importCard, exportCard, fromBase64 } from './cards.js';
 
 export class HttpError extends Error {
@@ -17,6 +18,7 @@ const FIELDS = {
   scenarios: ['name', 'tagline', 'worldId', 'castIds', 'youId', 'setup', 'goal', 'secret', 'opening', 'tone'],
   connections: ['name', 'kind', 'baseUrl', 'model', 'apiKey', 'contextTokens', 'temperature', 'adultOk'],
 };
+const KIND_OF = { characters: 'character', worlds: 'world', scenarios: 'scenario', chats: 'scene' };
 const LISTS = ['tags', 'unsure', 'references', 'castIds', 'lore'];
 
 function clean(coll, body) {
@@ -395,6 +397,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
       data.chats = data.chats.map((ch) => ({ ...ch, messages: ch.messages.map(({ pictures, ...x }) => x) })); // pictures are too large for a backup
       return { file: JSON.stringify(data), name: 'understudy-backup.json' };
     }
+    if (key === 'POST codes') return json(await addFromCode(body.code));
     if (key === 'POST import') return json(importFile(body));
     if (key === 'POST create') return { run: (send, signal) => create(body, send, signal) };
 
@@ -420,6 +423,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
       }
     }
 
+    if (c === 'code' && m === 'GET') return json(await codeFor(a, id, query.get('portraits') !== '0'));
     if (a === 'chats') {
       if (m === 'POST' && !id) return json(chatView(startChat(body)), 201);
       const chat = must(db.chats.get(id), 'That scene no longer exists.');
@@ -534,6 +538,117 @@ export function createCore({ disk, localApps, canDetect = true }) {
       return json({ ok: true });
     }
     throw new HttpError(404, 'Not found.');
+  }
+
+  // ---------- Codes ----------
+
+  async function codeFor(coll, id, portraits) {
+    must(KIND_OF[coll], 'Not found.');
+    const item = must(db[coll].get(id), 'That no longer exists.');
+    const chat = coll === 'chats' ? item : null;
+    const scenario = coll === 'scenarios' ? item : db.scenarios.get(chat?.scenarioId);
+    const world = coll === 'worlds' ? item : db.worlds.get(chat?.worldId) ?? null;
+    const worlds = [...new Set([world, db.worlds.get(scenario?.worldId)])].filter(Boolean);
+    const ids = new Set([coll === 'characters' && id, ...(chat ? [...chat.castIds, chat.youId] : []), ...(scenario ? [...(scenario.castIds ?? []), scenario.youId] : [])].filter(Boolean));
+    const people = [...ids].map((x) => db.characters.get(x)).filter(Boolean);
+    const strip = (k, x) => {
+      const out = { id: x.id, ...clean(k, x) };
+      if (!portraits) delete out.portrait;
+      return out;
+    };
+    const data = {
+      v: 1, kind: KIND_OF[coll], id,
+      characters: people.map((x) => strip('characters', x)), worlds: worlds.map((x) => strip('worlds', x)), scenarios: scenario ? [strip('scenarios', scenario)] : [],
+      ...(chat && { chat: {
+        ...pick(chat, ['title', 'scenarioId', 'worldId', 'castIds', 'youId', 'length', 'note', 'facts', 'memory', 'lead']),
+        // People who were deleted from the library live on only in the scene.
+        people: Object.fromEntries(Object.entries(chat.people ?? {}).filter(([k]) => !db.characters.has(k)).map(([k, x]) => [k, clean('characters', x)])),
+        messages: chat.messages.map(({ pictures, ...x }) => x),
+      } }),
+    };
+    return { code: await makeCode(data), name: item.title ?? item.name, kind: data.kind, hasPortraits: people.some((x) => x.portrait), hasPictures: !!chat?.messages.some((x) => x.pictures?.length) };
+  }
+
+  // Only ever adds. Something identical that is already here is used as it is.
+  async function addFromCode(code) {
+    let data;
+    try { data = await readCode(code); } catch (e) { throw new HttpError(400, e.message); }
+    const coll = Object.keys(KIND_OF).find((k) => KIND_OF[k] === data.kind);
+    must(data.v === 1 && coll, 'That code was made by a newer version. Update Understudy on this device first.', 400);
+    const listOf = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+    const str = (v) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+    const ids = new Map(); // id in the code -> id here
+    const at = (x) => ids.get(x) ?? null;
+    const added = { characters: 0, worlds: 0, scenarios: 0, chats: 0 };
+
+    const safe = (k, x) => {
+      const out = clean(k, x);
+      for (const [f, v] of Object.entries(out)) {
+        if (f === 'realPerson') out[f] = v === true;
+        else if (f === 'tags' || f === 'unsure') out[f] = v.map(str).filter(Boolean);
+        else if (f === 'references') out[f] = listOf(v).map((r) => ({ title: str(r.title), site: str(r.site), url: str(r.url) }));
+        else if (!LISTS.includes(f)) out[f] = str(v);
+      }
+      out.name = str(out.name).replace(/[[\]]/g, '').trim();
+      if (k === 'characters' && !['adult', 'minor'].includes(out.ageGroup)) out.ageGroup = 'unknown';
+      if (k === 'scenarios') Object.assign(out, { worldId: at(x.worldId), youId: at(x.youId), castIds: out.castIds.map(at).filter(Boolean) });
+      return out;
+    };
+    const same = (k, x) => {
+      const key = (o) => JSON.stringify(FIELDS[k].filter((f) => f !== 'portrait' || x.portrait).map((f) => { const v = o[f]; return !v || (Array.isArray(v) && !v.length) || v === 'unknown' ? null : v; }));
+      const wanted = key(x);
+      return [...db[k].values()].find((o) => key(clean(k, o)) === wanted);
+    };
+    // Check everything before saving anything, so a bad code adds nothing.
+    const c = data.chat;
+    if (coll === 'chats') must(c && Array.isArray(c.messages) && Array.isArray(c.castIds), 'That code could not be read.', 400);
+    else must(listOf(data[coll]).some((x) => x.id === data.id && str(x.name).trim()), 'That code could not be read.', 400);
+
+    for (const k of ['characters', 'worlds', 'scenarios']) {
+      for (const raw of listOf(data[k])) {
+        const x = safe(k, { castIds: [], ...raw });
+        if (!x.name) continue;
+        if (k !== 'scenarios') delete x.castIds;
+        let here = same(k, x);
+        if (!here) { here = db.put(k, x); added[k]++; }
+        ids.set(raw.id, here.id);
+      }
+    }
+    if (coll !== 'chats') return { kind: data.kind, coll, id: at(data.id), name: db[coll].get(at(data.id)).name, added };
+
+    const copy = ({ portrait, references, ...x }) => x;
+    const people = {};
+    for (const [old, raw] of Object.entries(c.people && typeof c.people === 'object' ? c.people : {})) {
+      if (ids.has(old) || !raw || typeof raw !== 'object') continue;
+      const id = crypto.randomUUID();
+      ids.set(old, id);
+      people[id] = { ...copy(safe('characters', raw)), id };
+    }
+    const castIds = [...new Set(c.castIds.map(at).filter(Boolean))];
+    const youId = at(c.youId);
+    for (const id of [...castIds, youId]) if (db.characters.has(id)) people[id] = copy(db.characters.get(id));
+    const turns = new Map();
+    const messages = listOf(c.messages).flatMap((x) => {
+      const variants = (Array.isArray(x.variants) ? x.variants : []).filter((v) => typeof v === 'string');
+      if (!variants.length) return [];
+      const id = crypto.randomUUID();
+      turns.set(x.id, id);
+      return [{
+        id, role: x.role === 'user' ? 'user' : 'ai', speakerId: at(x.speakerId), speakerName: str(x.speakerName) || 'Narrator', variants,
+        active: Math.min(variants.length - 1, Math.max(0, Math.trunc(Number(x.active)) || 0)), at: Number(x.at) || Date.now(),
+        ...(x.asked && { asked: x.asked === 'narrator' ? 'narrator' : at(x.asked) ?? 'auto' }),
+      }];
+    });
+    const through = turns.get(c.memory?.through) ?? null;
+    const saved = db.put('chats', {
+      title: str(c.title).slice(0, 120) || 'New scene', scenarioId: at(c.scenarioId), worldId: at(c.worldId), castIds: castIds.filter((x) => x !== youId), youId, people,
+      length: ['short', 'medium', 'long'].includes(c.length) ? c.length : 'medium', note: str(c.note), facts: str(c.facts),
+      memory: { text: str(c.memory?.text), through }, lead: str(c.lead) || null, messages,
+      // These depend on this device's own settings, so they start off.
+      adult: false, connectionId: null, pictures: { on: false, limit: 10, used: 0, style: '' },
+    });
+    added.chats++;
+    return { kind: data.kind, coll, id: saved.id, name: saved.title, added };
   }
 
   function importFile({ filename, data }) {

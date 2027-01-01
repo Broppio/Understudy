@@ -166,6 +166,9 @@ figure .tools{padding:6px 0 0}
 dialog{background:var(--flat);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:26px;max-width:480px;width:calc(100vw - 32px)}
 dialog::backdrop{background:#080c26b8}
 dialog p{margin:10px 0 18px}
+dialog.wide{max-width:560px}
+dialog textarea.code{field-sizing:fixed;height:132px;min-height:0;max-height:132px;width:100%;font-size:16px;line-height:1.4;word-break:break-all;resize:none}
+dialog textarea.code+p{margin-top:8px}
 
 @media (max-width:1080px){
   .chat{grid-template-columns:minmax(0,1fr)}
@@ -202,3 +205,4 @@ dialog p{margin:10px 0 18px}
 }
 @media (hover:none){.tools{opacity:1}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.scenes li>.link+.link{margin-left:14px}

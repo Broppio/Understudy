@@ -1,7 +1,7 @@
 // Lets the installed app open with no connection. Takes the newest files when online.
-const CACHE = 'understudy-3';
+const CACHE = 'understudy-4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'ui.js', 'chat.js', 'mode.js', 'icon.svg', 'icon-180.png', 'manifest.webmanifest',
-  'core/core.js', 'core/store.js', 'core/providers.js', 'core/prompts.js', 'core/research.js', 'core/cards.js', 'core/images.js', 'core/starter.js', 'core/disk-browser.js', 'core/qrcode.js',
+  'core/core.js', 'core/store.js', 'core/providers.js', 'core/prompts.js', 'core/research.js', 'core/cards.js', 'core/codes.js', 'core/images.js', 'core/starter.js', 'core/disk-browser.js', 'core/qrcode.js',
   'fonts/literata-latin-wght-normal.woff2', 'fonts/literata-latin-wght-italic.woff2', 'fonts/schibsted-grotesk-latin-wght-normal.woff2'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));

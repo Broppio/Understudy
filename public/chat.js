@@ -1,4 +1,4 @@
-import { h, api, events, state, toast, go, ask, face, gel, light, field, textArea, needAI, savePicture } from './ui.js';
+import { h, api, events, state, toast, go, ask, face, gel, light, field, textArea, needAI, savePicture, showCode } from './ui.js';
 
 // *actions* become italics and **stress** becomes bold.
 function inline(text) {
@@ -258,7 +258,8 @@ export async function page(id) {
       pictureDesk(),
       state.settings.adult.enabled && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chat.adult && !chat.adultBlock, disabled: !!chat.adultBlock, onchange: async (e) => { await patch({ adult: e.target.checked }); draw(false); drawDesk(); } }),
         h('span', {}, 'Allow explicit content in this scene', h('span', { class: 'soft small', style: 'display:block' }, chat.adultBlock ?? 'Uses your connection for adult scenes'))),
-      field('Scene title', h('input', { type: 'text', value: chat.title, onchange: async (e) => { await patch({ title: e.target.value.trim() || chat.title }); title.textContent = chat.title; } })));
+      field('Scene title', h('input', { type: 'text', value: chat.title, onchange: async (e) => { await patch({ title: e.target.value.trim() || chat.title }); title.textContent = chat.title; } })),
+      h('button', { class: 'btn', onclick: () => showCode('chats', id).catch((e) => toast(e.message)) }, 'Get a code for this scene'));
   }
 
   draw();

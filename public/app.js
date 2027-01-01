@@ -1,5 +1,5 @@
 import { page as chatPage } from './chat.js';
-import { h, api, events, state, refresh, toast, go, ask, face, field, textArea, textInput, check, download, needAI, standalone, setPair, NotPaired } from './ui.js';
+import { h, api, events, state, refresh, toast, go, ask, face, field, textArea, textInput, check, download, needAI, standalone, setPair, NotPaired, showCode, enterCode } from './ui.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
@@ -80,7 +80,8 @@ function scenes() {
       h('button', { class: 'btn main', onclick: () => begin('scene') }, 'Build the whole scene'),
       h('button', { class: 'btn', onclick: () => begin('character') }, 'Create a character'),
       h('a', { class: 'btn', href: '#/new' }, 'Use what I have'),
-      h('button', { class: 'btn', onclick: async () => { try { go(`chat/${(await api('POST', 'chats', {})).id}`); } catch (e) { toast(e.message); } } }, 'Empty stage'))),
+      h('button', { class: 'btn', onclick: async () => { try { go(`chat/${(await api('POST', 'chats', {})).id}`); } catch (e) { toast(e.message); } } }, 'Empty stage'),
+      codeButton())),
     h('section', {}, h('h2', {}, state.chats.length ? 'Your scenes' : 'Try one of these'),
       state.chats.length
         ? h('ul', { class: 'scenes' }, ...state.chats.map((c) => h('li', {},
@@ -88,11 +89,15 @@ function scenes() {
             h('div', { class: 'faces' }, ...c.cast.slice(0, 3).map((id, i) => face(state.characters.find((x) => x.id === id) ?? { id, name: c.names[i] }))),
             h('div', { style: 'min-width:0' }, h('h3', {}, c.title), h('p', {}, c.last || 'Nothing said yet'),
               h('p', { class: 'small' }, `${c.you ? `You are ${c.you}` : 'You are watching'}. ${c.count} ${c.count === 1 ? 'turn' : 'turns'}, ${ago(c.updatedAt)}`))),
+          h('button', { class: 'link', 'aria-label': `Get a code for ${c.title}`, onclick: () => getCode('chats', c.id) }, 'Get code'),
           h('button', { class: 'link', 'aria-label': `Delete ${c.title}`, onclick: async () => {
             if (await ask(`Delete "${c.title}"?`, 'The whole scene and its memory will be gone.', 'Delete scene')) { await api('DELETE', `chats/${c.id}`); route(); }
           } }, 'Delete'))))
         : scenarioEntries()));
 }
+
+const codeButton = () => h('button', { class: 'btn', onclick: enterCode }, 'Use a code');
+const getCode = (coll, id) => showCode(coll, id).catch((e) => toast(e.message));
 
 const scenarioEntries = () => h('div', { class: 'entries' }, ...state.scenarios.map((s) => h('a', { class: 'entry', href: `#/scenarios/${s.id}` }, h('h2', {}, s.name), h('p', {}, s.tagline))));
 
@@ -122,6 +127,7 @@ const list = (coll) => () => {
       h('a', { class: 'btn main', href: `#/create/${one}` }, `Create a ${one} with AI`),
       h('a', { class: 'btn', href: `#/${coll}/new` }, 'Write it myself'),
       coll !== 'scenarios' && importButton(),
+      codeButton(),
       items.length > 6 && h('input', { type: 'text', style: 'width:220px', placeholder: `Search ${coll}`, 'aria-label': `Search ${coll}`, oninput: (e) => draw(e.target.value) })),
     grid);
 };
@@ -335,6 +341,7 @@ function editor(coll, saved) {
         go(`new/${coll}/${r.id}`);
       }) }, 'Save and start a scene'),
       coll === 'scenarios' && h('button', { class: 'btn', onclick: guard(async () => { const r = await save(); go(`new/scenarios/${r.id}/watch`); }) }, 'Watch it'),
+      v.id && h('button', { class: 'btn', onclick: () => getCode(coll, v.id) }, 'Get code'),
       coll === 'characters' && v.id && h('button', { class: 'btn', onclick: guard(() => download(`characters/${v.id}/card`, `${v.name}.json`)) }, 'Export'),
       !v.id && draft && h('button', { class: 'btn danger', onclick: () => { drafts.delete(coll); go(coll); } }, 'Discard'),
       v.id && h('button', { class: 'btn danger', onclick: guard(async () => {
@@ -517,7 +524,7 @@ function settings() {
     h('section', {}, h('h2', {}, 'Lighting'), h('div', { class: 'row' }, ...[['dark', 'Lights down'], ['light', 'Lights up']].map(([k, l]) => h('button', { class: 'btn', 'aria-pressed': String(s.theme === k), style: s.theme === k ? 'border-color:var(--lamp)' : '', onclick: () => put({ theme: k }) }, l)))),
     !standalone && phoneSection(),
     h('section', {}, h('h2', {}, 'Your data'), h('p', { class: 'soft', style: 'margin-bottom:14px' }, `Everything is stored on ${standalone ? 'this phone. Deleting the app deletes it too, so save a backup now and then' : 'the computer running Understudy'}. A backup holds your characters, worlds, scenarios and scenes. It leaves out API keys and pictures, and can be restored on another device.`),
-      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => download('export', 'understudy-backup.json').catch((e) => toast(e.message)) }, 'Save a backup'), importButton('Restore or import'))));
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => download('export', 'understudy-backup.json').catch((e) => toast(e.message)) }, 'Save a backup'), importButton('Restore or import'), codeButton())));
   node.classList.add('narrow');
   node.addEventListener('shown', scan);
   return node;

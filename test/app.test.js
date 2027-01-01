@@ -377,3 +377,86 @@ test('starter content is refreshed only where the user has not changed it', asyn
   assert.equal(db.characters.size, 2);
   assert.deepEqual(written, ['library']);
 });
+
+const PORTRAIT = `data:image/png;base64,${'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='}`;
+const everything = (db) => JSON.stringify(['characters', 'worlds', 'scenarios', 'chats'].map((k) => [...db[k].values()]));
+
+test('a code gives the same character, world, scenario and scene on another device', async (t) => {
+  const a = await setup(t, { reply: '[[Zoë]] Hm. No.' });
+  const b = await setup(t, { reply: '[[Zoë]] Still no.' });
+  const world = (await a.api('POST', 'worlds', { name: 'Fenmoor', overview: 'Wet.', lore: [{ title: 'Eel', keys: ['eel'], text: 'Big 鰻', always: true }] })).body;
+  const zoe = (await a.api('POST', 'characters', { name: 'Zoë', ageGroup: 'adult', age: '30', voice: 'Flat 🙂', examples: 'Hm.\nNo.', tags: ['x'], portrait: PORTRAIT })).body;
+  const gone = (await a.api('POST', 'characters', { name: 'Ghost', voice: 'Faint' })).body;
+  const plot = (await a.api('POST', 'scenarios', { name: 'Eels', worldId: world.id, castIds: [zoe.id], youId: 'starter-char-rowan', setup: 'A boat.' })).body;
+  const chat = (await a.api('POST', 'chats', { scenarioId: plot.id, castIds: [zoe.id, gone.id], note: 'slow' })).body;
+  await a.api('POST', `chats/${chat.id}/messages`, { text: 'Got an eel?' });
+  await a.events(`chats/${chat.id}/generate`, { mode: 'reply' });
+  await a.events(`chats/${chat.id}/generate`, { mode: 'regenerate' });
+  await a.api('PUT', `chats/${chat.id}`, { facts: 'It rains', memoryText: 'They met.' });
+  await a.api('DELETE', `characters/${gone.id}`);
+  const before = everything(b.db);
+  const beforeA = everything(a.db);
+  const code = async (p) => (await a.api('GET', `${p}/code`)).body.code;
+  const move = async (c, to = b) => (await to.api('POST', 'codes', { code: c })).body;
+
+  const c1 = await code(`characters/${zoe.id}`);
+  const r1 = await move(`Here you go:\n${c1.match(/.{1,60}/g).join('\r\n')}\nenjoy`); // as a message app might wrap it
+  const bare = ({ id, createdAt, updatedAt, ...x }) => x;
+  assert.deepEqual(bare(b.db.characters.get(r1.id)), bare(a.db.characters.get(zoe.id)));
+  assert.equal((await move(c1)).id, r1.id, 'adding it twice makes no second copy');
+  const r2 = await move(await code(`worlds/${world.id}`));
+  assert.deepEqual(bare(b.db.worlds.get(r2.id)), bare(a.db.worlds.get(world.id)));
+  const r3 = await move(await code(`scenarios/${plot.id}`));
+  const plotB = b.db.scenarios.get(r3.id);
+  assert.equal(plotB.worldId, r2.id);
+  assert.deepEqual(plotB.castIds, [r1.id]);
+  assert.equal(plotB.youId, 'starter-char-rowan', 'identical starter content is reused');
+
+  const sceneCode = await code(`chats/${chat.id}`);
+  const r4 = await move(sceneCode);
+  const scene = (await b.api('GET', `chats/${r4.id}`)).body;
+  const original = (await a.api('GET', `chats/${chat.id}`)).body;
+  assert.deepEqual(scene.messages.map((m) => [m.role, m.speakerName, m.variants, m.active]), original.messages.map((m) => [m.role, m.speakerName, m.variants, m.active]));
+  assert.deepEqual(scene.cast.map((c) => c.name), ['Zoë', 'Ghost']);
+  assert.equal(scene.cast[1].voice, 'Faint');
+  assert.equal(scene.you.name, 'Rowan Mercer');
+  assert.deepEqual([scene.note, scene.facts, scene.memory.text, scene.worldId, scene.scenarioId], ['slow', 'It rains', 'They met.', r2.id, r3.id]);
+  assert.equal((await b.events(`chats/${r4.id}/generate`, { mode: 'reply' })).at(-1).type, 'done', 'the scene carries on');
+
+  // Nothing that was here before has changed or gone, on either device.
+  for (const [i, items] of JSON.parse(before).entries()) for (const x of items) assert.deepEqual(b.db[['characters', 'worlds', 'scenarios', 'chats'][i]].get(x.id), x);
+  assert.equal(everything(a.db), beforeA);
+
+  // A changed version arrives beside the old one.
+  await a.api('PUT', `characters/${zoe.id}`, { voice: 'Loud' });
+  const r5 = await move(await code(`characters/${zoe.id}`));
+  assert.notEqual(r5.id, r1.id);
+  assert.equal(b.db.characters.get(r1.id).voice, 'Flat 🙂');
+  const small = (await a.api('GET', `characters/${zoe.id}/code?portraits=0`)).body;
+  assert.ok(small.hasPortraits && small.code.length < (await code(`characters/${zoe.id}`)).length);
+  assert.equal((await move(small.code)).id, r5.id);
+});
+
+test('bad codes add nothing, and codes never carry keys or explicit mode', async (t) => {
+  const { makeCode } = await import('../public/core/codes.js');
+  const x = await setup(t, { reply: 'x' });
+  const chat = await x.start();
+  await x.api('PUT', 'settings', { adult: { enabled: true, confirmAge: true } });
+  await x.api('PUT', `chats/${chat.id}`, { adult: true });
+  const { code } = (await x.api('GET', `chats/${chat.id}/code`)).body;
+  const { readCode } = await import('../public/core/codes.js');
+  assert.ok(!JSON.stringify(await readCode(code)).includes('sk-secret'));
+  const before = everything(x.db);
+  const mid = code.length >> 1;
+  for (const bad of ['', 'hello', code.slice(0, -4), code.slice(0, mid), code.slice(0, mid) + (code[mid] === 'A' ? 'B' : 'A') + code.slice(mid + 1),
+    await makeCode(null), await makeCode({ v: 1, kind: 'scene', chat: { messages: 3 } }), await makeCode({ v: 2, kind: 'character' }), await makeCode({ v: 1, kind: 'character', id: 'a', characters: [{ id: 'a' }] })]) {
+    const r = await x.api('POST', 'codes', { code: bad });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+  }
+  assert.equal(everything(x.db), before);
+  const r = (await x.api('POST', 'codes', { code })).body;
+  assert.equal(x.db.chats.get(r.id).adult, false);
+  const odd = await makeCode({ v: 1, kind: 'character', id: 'a', characters: [{ id: 'a', name: 'Odd [[x]]', voice: { a: 1 }, tags: [{}, 'ok'], portrait: 'https://example.com/x.png', createdAt: 1 }] });
+  const o = x.db.characters.get((await x.api('POST', 'codes', { code: odd })).body.id);
+  assert.deepEqual([o.name, o.voice, o.tags, o.portrait, o.ageGroup], ['Odd x', '', ['ok'], '', 'unknown']);
+});

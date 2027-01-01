@@ -38,6 +38,12 @@ Start a scene and choose "I will watch and direct", then pick the characters. Pr
 
 A scene needs no characters, world or plan. Press Empty stage on the first page, then press Play and the AI sets a scene and brings people in, or write how it should begin. You can add characters or step into a role later under Direction.
 
+## Move one thing to another device with a code
+
+Open a character, world or scenario and press Get code. For a scene, press Get code beside it in the list, or under Direction. On the other device, press Use a code and paste it.
+
+The code holds the whole item as saved, including portraits unless you leave them out, and the characters and world it needs. There is no account or server involved, so codes are long, and anyone who has one can read it. Save it as a file if a messaging app cuts it off. Adding a code never replaces or deletes anything. API keys and drawn pictures are never included. To move everything at once, use Save a backup in Settings.
+
 ## Pictures
 
 Connect an image service in Settings: OpenRouter, OpenAI, a similar service, or Stable Diffusion on your computer (AUTOMATIC1111 or Forge, started with `--api`). Pictures are off in every scene until you allow them there. Then press Draw this under a turn. Each scene has its own limit, 10 unless you change it. Pictures are never explicit, are not available while explicit content is on, and are never made of real people.
