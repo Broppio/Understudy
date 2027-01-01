@@ -80,7 +80,7 @@ export async function page(id) {
       last && m.role === 'ai' && n > 1 && h('span', { class: 'swipe' },
         tool('Previous', () => act(() => api('PATCH', `chats/${id}/messages/${m.id}`, { active: m.active - 1 })), { disabled: m.active === 0 }), `${m.active + 1} of ${n}`,
         tool('Next', () => act(() => api('PATCH', `chats/${id}/messages/${m.id}`, { active: m.active + 1 })), { disabled: m.active === n - 1 })),
-      last && m.role === 'ai' && chat.messages.length > 1 && tool('Try again', () => run({ mode: 'regenerate' })),
+      last && m.role === 'ai' && (chat.messages.length > 1 || m.asked) && tool('Try again', () => run({ mode: 'regenerate' })),
       last && m.role === 'ai' && tool('Keep going', () => run({ mode: 'continue' })),
       chat.pictures.on && !chat.pictureBlock && tool('Draw this', () => run({ mode: 'picture', messageId: m.id })),
       tool('Edit', () => { editing = m.id; draw(false); }),
@@ -126,7 +126,7 @@ export async function page(id) {
     if (running) {
       if (running.mode === 'reply' && running.text) kids.push(h('div', { class: 'turn' }, ...split(running.text, running.who).map(part)));
       if (!running.text) kids.push(h('p', { class: 'status' }, running.status));
-    } else if (!kids.length) kids.push(h('p', { class: 'soft' }, chat.you ? 'The stage is empty. Say something, or let the AI open the scene.' : 'Everyone is in place. Press Play to begin, or write what should happen first.'));
+    } else if (!kids.length) kids.push(h('p', { class: 'soft' }, chat.you ? 'The stage is empty. Say something, or let the AI open the scene.' : chat.cast.length ? 'Everyone is in place. Press Play to begin, or write what should happen first.' : 'The stage is empty. Press Play and the AI will set a scene, or write how it should begin.'));
     script.replaceChildren(...kids);
     drawControls();
     if (follow && near) scroll.scrollTop = scroll.scrollHeight;
@@ -156,7 +156,7 @@ export async function page(id) {
     // Stop stays in place between turns too, so it always works.
     if (running || playing) return controls.replaceChildren(h('span', { class: 'soft small' }, !running ? 'Playing' : running.mode === 'suggest' ? 'Writing a line for you' : running.mode === 'picture' ? 'Drawing a picture' : running.left ? `Playing, ${running.left} more after this` : 'The AI is writing'), h('button', { class: 'btn push', onclick: stop }, 'Stop'));
     const who = h('select', { 'aria-label': 'Who answers', onchange: (e) => { speaker = e.target.value; } },
-      ...[['auto', chat.cast.length > 1 ? 'Anyone answers' : 'Answers naturally'], ...(chat.cast.length > 1 ? chat.cast.map((c) => [c.id, `${c.name} answers`]) : []), ['narrator', 'Narrator answers']]
+      ...[['auto', chat.cast.length === 1 ? 'Answers naturally' : 'Anyone answers'], ...(chat.cast.length > 1 ? chat.cast.map((c) => [c.id, `${c.name} answers`]) : []), ['narrator', 'Narrator answers']]
         .map(([v, l]) => h('option', { value: v, selected: v === speaker }, l)));
     const count = !chat.you && h('select', { 'aria-label': 'How many turns to play', onchange: (e) => { turns = Number(e.target.value); } },
       ...[1, 3, 5, 10].map((n) => h('option', { value: n, selected: n === turns }, n === 1 ? '1 turn' : `${n} turns`)));

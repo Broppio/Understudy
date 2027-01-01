@@ -15,6 +15,7 @@ export function isConfirmedAdult(c) {
 
 export function adultBlock(settings, connections, people) {
   if (!settings.adult.enabled) return 'Adult content is turned off in Settings.';
+  if (!people.length) return 'Add a character who is marked as an adult first.';
   const who = people.find((c) => !isConfirmedAdult(c));
   if (who) {
     return who.realPerson ? `${who.name} is a real person, so this scene stays non-explicit.`
@@ -44,20 +45,44 @@ export function sheet(c, me = 'the user', { brief = false } = {}) {
 }
 
 const LENGTHS = {
-  short: 'Keep turns brief: one short paragraph, often just a line or two of speech.',
-  medium: 'Write one to three paragraphs per turn.',
-  long: 'Write rich, novel-like turns of three to six paragraphs.',
+  short: 'Keep the whole turn to one to three short lines.',
+  medium: 'Keep the whole turn under about 90 words, however many people speak. A turn can be a single line. Go longer only when something big happens.',
+  long: 'A turn can run to about 300 words. The length comes from more happening and more back and forth, never from longer speeches.',
 };
+
+// Models drift towards tidy, self-explaining, theatrical lines. This is the cure, with a short reminder on every turn.
+const TALK = `# How people talk
+This matters more than anything else here. It should sound like a conversation somebody overheard, not like writing.
+- Keep lines short and ordinary. Use fragments, and the small words people really use.
+- People in the same room do not talk alike. A quiet one gives three words. A talker runs on, loses the thread and adds details nobody asked for. Follow each sheet.
+- Nobody explains their own feelings or sums up someone else's character. They talk about the thing in front of them, and the feeling shows in what they pick at, avoid or get wrong.
+- Answers are not complete. People answer half the question, ask another, say "what?", go quiet, interrupt, or stick to what they were already on about.
+- Not every line is clever, deep or dramatic. Plenty are dull and practical. No speeches, no wise sayings, no neat last word.
+- More than half the lines have no action beside them. When there is one, it is a plain thing a person does with their hands or feet. Leave out how a voice sounds, what eyes do, sighs, breaths and smiles.
+- Narration says only what could be seen or heard. It never explains a mood or what a silence means. End on the last thing said or done, with no closing comment.
+- Use "..." rarely. A short sentence that just stops is better.
+- Do not write "barely a whisper", "hangs in the air", "something shifts", "a flicker of", "it's not X, it's Y", or anything like them.
+- Each character's own way of speaking comes first. Someone formal, old-fashioned or long-winded stays that way, but still sounds like a person talking.
+
+These lines come from a different story. They show the difference in style only, so never use their words or subject.
+Wrong: *She sighs heavily, her expression unreadable, her voice thick with exhaustion.* You always do this. You shut down instead of telling me what you really feel, and it hurts.
+Right, for a quiet person: The blue one. *She passes the ladder up.* Left a bit.
+Right, for a talker: So I went to the other bank, the one by the swimming pool, and they were shut too, which, on a Tuesday?`;
+
+const TALK_REMINDER = `Before you write, remember how people talk, however dramatic the scene or the earlier turns were:
+- Plain, incomplete lines, each person in their own way. Nobody explains a feeling.
+- At least every second line is speech with no action. An action is under ten words and is something done with hands or feet: no glances, gazes, eyes, expressions, pauses or tones of voice.
+- Narration only if something really happens, in one or two plain sentences. No mood, and no closing comment.`;
 
 export const fillOpening = (text, me, them) => fill(text, me, them);
 
 // The same for a scene the user only watches: the AI plays everyone.
 const WATCHING = (names) => [
-  `You are performing an interactive story for a viewer. You play everyone: ${names}, the narrator, and any minor characters the scene needs. The user is not in the story. They watch, and sometimes direct.`,
+  `You are performing an interactive story for a viewer. ${names ? `You play everyone: ${names}, the narrator, and any minor characters the scene needs.` : 'Nobody has been cast yet. You play the narrator, and you bring in people when the story needs them, each with an ordinary name that suits the place.'} The user is not in the story. They watch, and sometimes direct.`,
   `# How to play
 - Each character is a separate person. Their knowledge, vocabulary, humour, temper and blind spots come from their own sheet, and for an established character from everything you know of the source. Their voices must be easy to tell apart. They know only what they would know.
 - They talk to each other, never to the viewer. Let them want different things: disagree, tease, bargain, lie, misunderstand, change their minds, walk out.
-- Every turn changes something. Add a choice, a discovery, a cost or a question. Do not let them circle, agree politely, or repeat the last exchange in new words.
+- Keep things moving, but it does not need a twist every turn. Small events count. Do not let them circle, agree politely, or repeat the last exchange in new words.
 - Do not wrap the story up unless directed to.
 - A [[Direction]] line comes from the viewer. Make it happen naturally in the story, without anyone mentioning a viewer or a direction.
 - Stay consistent with the world, the memory and everything that has happened.
@@ -72,7 +97,7 @@ export function sceneSystem({ cast, you, world, scenario, chat, adult }) {
     `# How to play
 - Become the character. Their knowledge, vocabulary, humour, temper and blind spots come from their sheet, and for an established character from everything you know of the source. They know only what they would know.
 - Let them want things. They can disagree, refuse, lie, change the subject, be funny, be wrong, or walk out. Trust and affection are earned over time.
-- Move the scene forward. Add a choice, a detail, a complication or a question. Avoid restating what ${me} just said and avoid stock phrases.
+- Keep things moving, but it does not need a twist every turn. Small events count. Do not restate what ${me} just said, and do not end every turn with a question.
 - Never write ${me}'s speech, thoughts, feelings or decisions. Stop where ${me} would naturally respond.
 - Stay consistent with the world, the memory and everything that has happened.
 - Conflict, danger, violence, villains, grief and dark themes belong in fiction. Give them real weight.
@@ -80,7 +105,7 @@ export function sceneSystem({ cast, you, world, scenario, chat, adult }) {
     ] : WATCHING(names)),
     `# Format
 - Start each character's part with their name in double square brackets on its own, like [[${cast[0]?.name ?? 'Narrator'}]]. Use [[Narrator]] for narration that belongs to nobody.
-- Put actions and description between *asterisks*. Write speech as plain text without quotation marks.
+- Put actions and description between *asterisks*, never outside them. Write speech as plain text without quotation marks.
 - ${LENGTHS[chat.length] ?? LENGTHS.medium}`,
     adult
       ? `# Content
@@ -100,6 +125,7 @@ Do not write sexual scenes, erotic roleplay or explicit sexual description. Roma
       scenario.secret && `Hidden from the user. Reveal it only through events in the story: ${scenario.secret}`]
       .filter(Boolean).map((t) => fill(t, me, names)).join('\n'));
   }
+  parts.push(TALK); // last, so a long world or cast does not bury it
   return parts.join('\n\n');
 }
 
@@ -114,6 +140,12 @@ export function triggeredLore(world, recentText) {
       return new RegExp(`(^|[^\\p{L}\\p{N}])${esc}(s|'s)?($|[^\\p{L}\\p{N}])`, 'u').test(hay);
     })).slice(0, 8);
 }
+
+// Speech is shown without quotation marks, but many models add them anyway.
+export const unquote = (text) => text.split('\n').map((line) => {
+  const [, tag, rest] = line.match(/^(\s*\[\[[^\]]*\]\]\s*)?(.*)$/);
+  return (tag ?? '') + rest.split(/(\*[^*]+\*)/).map((s) => (s.startsWith('*') ? s : s.replace(/^(\s*)[“"]([^“”"]*)(?:[”"](\s*))?$/, '$1$2$3'))).join('');
+}).join('\n');
 
 export const activeText = (m) => m.variants[m.active] ?? '';
 
@@ -162,6 +194,7 @@ export function turnDirective({ mode, speaker, cast, you, chat, lore, quiet }) {
   } else {
     parts.push(`Write the next turn as [[${speaker.name}]] only. Do not write for ${you.name}.`);
   }
+  parts.push(TALK_REMINDER);
   return `[${parts.join('\n\n')}]`;
 }
 
@@ -207,7 +240,7 @@ export const SCHEMAS = {
     goals: S('What they want now and what stands in the way'),
     limits: S('Things this character would never say or do; common mistakes to avoid when playing them'),
     greeting: S('Opening turn when meeting {{user}}: *actions* in asterisks, speech as plain text, ending with something to respond to'),
-    examples: S('Four to six short sample lines in their voice, one per line, covering different moods'),
+    examples: S('Five to seven sample lines, one per line, as they would really come out in conversation. Mostly short and ordinary: answering a question, being annoyed, making small talk, dodging something. Not catchphrases, wise sayings or witty one-liners'),
     tags: arr({ type: 'string' }, 'Three to six short tags'),
     unsure: arr({ type: 'string' }, 'Specific facts above you are not certain of. Empty if none'),
   }),
@@ -245,9 +278,10 @@ export const SCHEMAS = {
 
 const CRAFT = {
   character: `Write a character sheet an actor could perform from. Specific beats general: "counts exits when nervous" is useful, "brave and loyal" is not. The voice section and sample lines matter most, because they make the character recognisable.
-If the character exists in published media, be faithful to it. Use their real history, relationships and way of speaking from the version asked for, and do not blend versions or invent canon. Write new sample lines in their voice rather than quoting long passages.`,
+If the character exists in published media, be faithful to it. Use their real history, relationships and way of speaking from the version asked for, and do not blend versions or invent canon. Write new sample lines in their voice rather than quoting long passages.
+All speech you write, here and in the opening turn, sounds like a real person talking: short, plain, often incomplete, without explaining feelings. Give everyday detail a place beside the dramatic.`,
   world: `Build a setting someone can play in for a long time. Every entry should suggest a story: who wants what, what is scarce, what is forbidden, who is lying. If the world exists in published media, be faithful to its real places, people and rules for the era asked for.`,
-  scenario: `Write a situation that starts in motion and gives the user a real choice straight away. Use the characters and world supplied exactly as they are. Never decide what the user's character says, thinks or does.`,
+  scenario: `Write a situation that starts in motion and gives the user a real choice straight away. Use the characters and world supplied exactly as they are. Never decide what the user's character says, thinks or does. Speech in the opening sounds like real people talking: short, plain, often incomplete, without explaining feelings.`,
   plan: `Plan a playable scene from the user's idea. Use the characters and world they name. Invent only what is missing. If they say who they want to play, use that, otherwise invent a fitting character for them.`,
 };
 

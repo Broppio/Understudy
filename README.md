@@ -32,7 +32,11 @@ The two do not sync by themselves. Use Save a backup on one and Restore on the o
 
 ## Watch characters play together
 
-Start a scene and choose "I will watch the AI play everyone", then pick two or more characters. Press Play for 1, 3, 5 or 10 turns. Type something to make it happen in the story, such as "the lights go out". Under Direction, You play lets you step into a role or back out at any time. Every turn is one request to your AI, so long runs cost more on paid services.
+Start a scene and choose "I will watch and direct", then pick the characters. Press Play for 1, 3, 5 or 10 turns. Type something to make it happen in the story, such as "the lights go out". Under Direction, You play lets you step into a role or back out at any time. Every turn is one request to your AI, so long runs cost more on paid services.
+
+## Start with an empty stage
+
+A scene needs no characters, world or plan. Press Empty stage on the first page, then press Play and the AI sets a scene and brings people in, or write how it should begin. You can add characters or step into a role later under Direction.
 
 ## Pictures
 

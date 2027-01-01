@@ -20,7 +20,7 @@ Output only the prompt.`,
       content: [
         `Art style: ${style || 'painterly storybook illustration'}`,
         world && `Setting: ${world.name}. ${world.tagline ?? ''} ${world.tone ?? ''}`,
-        `How people look:\n${people.map((c) => `${c.name}${c.age ? ` (${c.age})` : ''}: ${c.appearance || c.tagline || 'not described'}`).join('\n')}`,
+        people.length && `How people look:\n${people.map((c) => `${c.name}${c.age ? ` (${c.age})` : ''}: ${c.appearance || c.tagline || 'not described'}`).join('\n')}`,
         `The story, with the moment to draw last:\n${messages.map((m) => `${m.speakerName}: ${activeText(m)}`).join('\n\n')}`,
       ].filter(Boolean).join('\n\n'),
     }],

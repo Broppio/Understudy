@@ -36,7 +36,7 @@ for (const kind of ['openai', 'anthropic', 'ollama']) {
   test(`${kind}: reply, regenerate, continue`, async (t) => {
     const x = await setup(t, { reply: '[[Pell]] *grins* Technically, yes.' }, kind);
     const chat = await x.start();
-    assert.match(chat.messages[0].variants[0], /Rowan Mercer, you have gone/);
+    assert.match(chat.messages[0].variants[0], /Rowan Mercer, did you see me/);
     await x.api('POST', `chats/${chat.id}/messages`, { text: 'Is it safe?' });
     let done = (await x.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1);
     assert.equal(done.type, 'done', JSON.stringify(done));
@@ -260,11 +260,10 @@ test('lookup picks the main page unless a version is asked for', () => {
 
 test('watching: the AI plays the whole group, and the user can step in and out', async (t) => {
   const x = await setup(t, { reply: '[[Ines Calloway]] No.\n\n[[Rowan Mercer]] Yes.' });
-  assert.equal((await x.api('POST', 'chats', { watch: true, castIds: ['starter-char-pell'] })).status, 400);
   const chat = (await x.api('POST', 'chats', { scenarioId: 'starter-scenario-eleven', watch: true })).body;
   assert.equal(chat.you, null);
   assert.equal(chat.cast.length, 3);
-  assert.match(chat.messages[0].variants[0], /Rowan Mercer, you have gone/);
+  assert.match(chat.messages[0].variants[0], /Rowan Mercer, did you see me/);
   await x.api('POST', `chats/${chat.id}/messages`, { text: 'The lamp goes out.' });
   const done = (await x.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1);
   assert.match(done.chat.messages.at(-1).variants[0], /Rowan Mercer\]\] Yes/, 'nobody is cut off');
@@ -323,4 +322,58 @@ test('no pictures of real people or in explicit scenes', async (t) => {
   assert.match((await x.events(`chats/${chat.id}/picture`, { messageId: chat.messages[0].id })).at(-1).message, /explicit/);
   await x.api('PUT', 'characters/starter-char-pell', { realPerson: true });
   assert.match(await on({ adult: false }), /real person/);
+});
+
+test('a scene can start with nobody in it', async (t) => {
+  const x = await setup(t, { reply: '[[Narrator]] *A bus stop.*\n\n[[Joan]] You waiting for the 9?' });
+  for (const body of [{}, { watch: true }, { castIds: [], youId: null, worldId: null }]) {
+    const made = await x.api('POST', 'chats', body);
+    assert.ok(made.status < 300, JSON.stringify(made.body));
+    assert.equal(made.body.you, null);
+    assert.equal(made.body.messages.length, 0);
+  }
+  const chat = (await x.api('POST', 'chats', {})).body;
+  const done = (await x.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1);
+  assert.match(done.chat.messages[0].variants[0], /Joan/);
+  const sent = JSON.stringify(x.ai.seen.at(-1).body.messages);
+  assert.match(sent, /Nobody has been cast yet/);
+  assert.match(sent, /How people talk/);
+  assert.match(sent, /remember how people talk/);
+  await x.api('POST', `chats/${chat.id}/messages`, { text: 'It starts to rain.' });
+  const c = (await x.api('PUT', `chats/${chat.id}`, { youId: 'starter-char-pell' })).body;
+  assert.equal(c.you.name, 'Pell');
+  // Leaving the role empty is respected even when the scenario suggests one.
+  const open = (await x.api('POST', 'chats', { scenarioId: 'starter-scenario-eleven', youId: null })).body;
+  assert.equal(open.you, null);
+  assert.equal(open.messages.length, 0);
+  // Explicit content needs a named adult.
+  await x.api('PUT', 'settings', { adult: { enabled: true, confirmAge: true } });
+  const bare = (await x.api('POST', 'chats', {})).body;
+  assert.match(bare.adultBlock, /marked as an adult/);
+});
+
+test('quotation marks around speech are removed, and others are kept', async () => {
+  const { unquote } = await import('../public/core/prompts.js');
+  assert.equal(unquote('[[Dana]] “Keys.” *She waits.* “Now.”\n\n[[Marcus]] "Yeah."'), '[[Dana]] Keys. *She waits.* Now.\n\n[[Marcus]] Yeah.');
+  assert.equal(unquote('[[Dana]] “Keys'), '[[Dana]] Keys', 'while streaming');
+  const kept = '[[Dana]] He said "no" twice. *The sign says "closed".*';
+  assert.equal(unquote(kept), kept);
+});
+
+test('starter content is refreshed only where the user has not changed it', async () => {
+  const { Store } = await import('../public/core/store.js');
+  const { starterContent } = await import('../public/core/starter.js');
+  const old = structuredClone(starterContent());
+  const [ines, pell] = old.characters;
+  ines.examples = 'old'; ines.createdAt = ines.updatedAt = 5;
+  pell.examples = 'mine'; pell.updatedAt = pell.createdAt + 1;
+  old.characters.length = 2; // Rowan was deleted
+  const written = [];
+  const disk = { saved: { library: old }, write: (k) => written.push(k), remove() {} };
+  const db = new Store(disk);
+  assert.notEqual(db.characters.get(ines.id).examples, 'old');
+  assert.equal(db.characters.get(ines.id).createdAt, 5);
+  assert.equal(db.characters.get(pell.id).examples, 'mine');
+  assert.equal(db.characters.size, 2);
+  assert.deepEqual(written, ['library']);
 });

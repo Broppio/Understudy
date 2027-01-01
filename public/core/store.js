@@ -20,7 +20,18 @@ export class Store {
     const { library, settings, chats = [] } = disk.saved;
     const source = library ?? starterContent();
     for (const c of ['characters', 'worlds', 'scenarios']) for (const x of source[c] ?? []) this[c].set(x.id, x);
-    if (!library) this.#writeLibrary();
+    let changed = !library;
+    // Bring starter content up to date, unless it was edited or deleted.
+    if (library) {
+      const fresh = starterContent();
+      for (const c of ['characters', 'worlds', 'scenarios']) for (const x of fresh[c]) {
+        const old = this[c].get(x.id);
+        if (!old || old.updatedAt !== old.createdAt) continue;
+        const next = { ...x, createdAt: old.createdAt, updatedAt: old.updatedAt };
+        if (JSON.stringify(next) !== JSON.stringify(old)) { this[c].set(x.id, next); changed = true; }
+      }
+    }
+    if (changed) this.#writeLibrary();
     if (settings) {
       this.settings = { ...this.settings, ...settings.settings, adult: { ...this.settings.adult, ...settings.settings?.adult } };
       for (const x of settings.connections ?? []) this.connections.set(x.id, x);

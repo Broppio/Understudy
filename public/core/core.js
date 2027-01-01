@@ -113,22 +113,22 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const watch = !!body.watch;
     const lead = db.characters.get(scenario?.youId); // who the scenario was written around
     const castIds = [...new Set(body.castIds ?? [...(scenario?.castIds ?? []), watch && scenario?.youId])].filter((id) => db.characters.has(id));
-    const youId = watch ? null : body.youId ?? scenario?.youId;
-    const you = watch ? null : must(db.characters.get(youId), 'Choose the character you want to play.', 400);
-    if (watch && castIds.length < 2) throw new HttpError(400, 'Choose at least two characters to watch.');
+    // Nobody has to be cast. Without a role, the user directs, and can step in later.
+    const youId = watch ? null : body.youId !== undefined ? body.youId || null : lead?.id ?? null;
+    const you = youId && must(db.characters.get(youId), 'That character no longer exists.', 400);
     const cast = castIds.filter((id) => id !== youId).map((id) => db.characters.get(id));
     const worldId = body.worldId !== undefined ? body.worldId : scenario?.worldId;
-    if (!cast.length && !worldId && !scenario) throw new HttpError(400, 'Choose at least one character or a world.');
     const copy = ({ portrait, references, ...c }) => c;
     const chat = {
       title: String(body.title || scenario?.name || cast.map((c) => c.name).join(', ') || db.worlds.get(worldId)?.name || 'New scene').slice(0, 120),
       scenarioId: scenario?.id ?? null, worldId: worldId || null, castIds: cast.map((c) => c.id), youId,
       people: Object.fromEntries([...cast, you].filter(Boolean).map((c) => [c.id, copy(c)])),
       length: 'medium', note: String(body.note ?? ''), facts: '', memory: { text: '', through: null }, adult: false, connectionId: null, messages: [],
-      lead: watch ? lead?.name ?? null : null, pictures: { on: body.pictures === true, limit: 10, used: 0, style: '' },
+      lead: you ? null : lead?.name ?? null, pictures: { on: body.pictures === true, limit: 10, used: 0, style: '' },
     };
-    // A watched scene uses the scenario's opening only if the person it is written around is present.
-    const written = watch ? (lead && castIds.includes(lead.id) ? scenario.opening : '') : scenario?.opening || cast[0]?.greeting;
+    // Without the user in it, a scene opens on the scenario's text only if nobody it speaks to is missing.
+    const spoken = scenario?.opening ?? '';
+    const written = you ? spoken || cast[0]?.greeting : castIds.includes(lead?.id) || !/\{\{user\}\}|<USER>/i.test(spoken) ? spoken : '';
     const opening = Q.fillOpening(body.opening || written || '', you?.name ?? lead?.name ?? 'someone', cast[0]?.name ?? '').trim();
     if (opening) {
       const speaker = scenario || body.opening ? null : cast[0];
@@ -209,10 +209,9 @@ export function createCore({ disk, localApps, canDetect = true }) {
     let failure = null;
     const tidy = (t) => {
       let s = P.stripThinking(t);
-      if (mode === 'suggest') return s.replace(/^\s*\[\[[^\]]*\]\]\s*/, '').split('[[')[0]; // only the user's own part
+      if (mode === 'suggest') return Q.unquote(s.replace(/^\s*\[\[[^\]]*\]\]\s*/, '').split('[[')[0]); // only the user's own part
       // Hold back an unfinished tag at the very end while streaming.
-      s = Q.cutAtUser(s, you?.name).text;
-      return s;
+      return Q.unquote(Q.cutAtUser(s, you?.name).text);
     };
     try {
       for await (const part of P.stream(ctx, req)) {

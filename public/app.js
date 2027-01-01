@@ -79,14 +79,15 @@ function scenes() {
     h('div', { class: 'prompt' }, box, h('div', { class: 'row' },
       h('button', { class: 'btn main', onclick: () => begin('scene') }, 'Build the whole scene'),
       h('button', { class: 'btn', onclick: () => begin('character') }, 'Create a character'),
-      h('a', { class: 'btn', href: '#/new' }, 'Use what I have'))),
+      h('a', { class: 'btn', href: '#/new' }, 'Use what I have'),
+      h('button', { class: 'btn', onclick: async () => { try { go(`chat/${(await api('POST', 'chats', {})).id}`); } catch (e) { toast(e.message); } } }, 'Empty stage'))),
     h('section', {}, h('h2', {}, state.chats.length ? 'Your scenes' : 'Try one of these'),
       state.chats.length
         ? h('ul', { class: 'scenes' }, ...state.chats.map((c) => h('li', {},
           h('a', { href: `#/chat/${c.id}` },
             h('div', { class: 'faces' }, ...c.cast.slice(0, 3).map((id, i) => face(state.characters.find((x) => x.id === id) ?? { id, name: c.names[i] }))),
             h('div', { style: 'min-width:0' }, h('h3', {}, c.title), h('p', {}, c.last || 'Nothing said yet'),
-              h('p', { class: 'small' }, `${c.you ? `You are ${c.you}` : 'You are watching'}. ${c.count} turns, ${ago(c.updatedAt)}`))),
+              h('p', { class: 'small' }, `${c.you ? `You are ${c.you}` : 'You are watching'}. ${c.count} ${c.count === 1 ? 'turn' : 'turns'}, ${ago(c.updatedAt)}`))),
           h('button', { class: 'link', 'aria-label': `Delete ${c.title}`, onclick: async () => {
             if (await ask(`Delete "${c.title}"?`, 'The whole scene and its memory will be gone.', 'Delete scene')) { await api('DELETE', `chats/${c.id}`); route(); }
           } }, 'Delete'))))
@@ -147,7 +148,7 @@ function importButton(label = 'Import a file') {
 
 const drafts = new Map(); // a generated draft waits here until it is saved
 
-const SIDES = [[false, 'I will play someone'], [true, 'I will watch the AI play everyone']];
+const SIDES = [[false, 'I will play someone'], [true, 'I will watch and direct']];
 const sides = (v, redraw) => h('div', { class: 'field', role: 'group', 'aria-label': 'Your part' }, h('span', { class: 'label' }, 'Your part'), h('div', { class: 'row' }, ...SIDES.map(([watch, label]) => h('button', { type: 'button', class: 'btn', 'aria-pressed': String(v.watch === watch), onclick: () => {
   if (watch && !v.watch && v.youId && !v.castIds.includes(v.youId)) v.castIds = [...v.castIds, v.youId]; // the AI takes over your role
   if (watch) v.youId = null;
@@ -168,13 +169,13 @@ function pickers(values, { you = true, cast = true } = {}) {
         h('div', { class: 'picks' }, ...people.filter((c) => c.id !== values.youId).map((c) => h('button', { type: 'button', class: 'pick', 'aria-pressed': String(values.castIds.includes(c.id)), onclick: () => {
           values.castIds = values.castIds.includes(c.id) ? values.castIds.filter((x) => x !== c.id) : [...values.castIds, c.id];
           draw();
-        } }, face(c), c.name)))),
+        } }, face(c), c.name))), h('p', { class: 'soft small' }, people.length ? 'Optional. With nobody chosen, the AI brings people in as the story needs them.' : 'You have no characters yet. The AI can bring people in as the story needs them.')),
       you_ && h('div', { class: 'field', role: 'group', 'aria-label': 'Played by you' }, h('span', { class: 'label' }, 'Played by you'),
         h('div', { class: 'picks' }, ...people.map((c) => h('button', { type: 'button', class: 'pick', 'aria-pressed': String(values.youId === c.id), onclick: () => {
           values.youId = values.youId === c.id ? null : c.id;
           values.castIds = values.castIds.filter((x) => x !== c.id);
           draw();
-        } }, face(c), c.name)))));
+        } }, face(c), c.name))), h('p', { class: 'soft small' }, 'Optional. With nobody chosen, you direct the scene, and can step into a role later.')));
   };
   draw();
   return [field('World', world), who];
@@ -361,15 +362,12 @@ function newScene(coll, id, extra) {
   const who = h('div');
   const drawWho = () => who.replaceChildren(sides(v, drawWho), ...pickers(v));
   drawWho();
-  const page = pageOf('Start a scene', 'Play a character yourself, or choose a group and watch the AI play them together.',
+  const page = pageOf('Start a scene', 'Everything here is optional. Choose who and where, or start with an empty stage and see who turns up.',
     who,
-    !state.characters.length && h('div', { class: 'notice' }, 'You need a character to play. ', h('a', { href: '#/create/character' }, 'Create a character')),
-    field('How does it open?', textArea(v, 'opening', { rows: 3, placeholder: 'Optional. Otherwise the first character opens with their own line.' })),
+    field('How does it open?', textArea(v, 'opening', { rows: 3, placeholder: 'Optional. For example: a night bus, nearly empty, the last stop already passed.' })),
     field('Direction for the AI', textArea(v, 'note', { rows: 2, placeholder: 'Optional. For example: slow burn, lots of dialogue, present tense.' })),
     pictureCheck(v),
     h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => {
-      if (v.watch && v.castIds.length < 2) return toast('Choose at least two characters to watch');
-      if (!v.watch && !v.youId) return toast('Choose the character you want to play');
       try { const c = await api('POST', 'chats', v); go(`chat/${c.id}`); } catch (e) { toast(e.message); }
     } }, 'Start the scene')));
   page.classList.add('narrow');
