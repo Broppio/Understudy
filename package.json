@@ -1,0 +1,9 @@
+{
+  "name": "understudy",
+  "version": "1.0.0",
+  "description": "A private, local roleplay and world-building app that works with hosted or local AI.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.js", "test": "node --test test/app.test.js" }
+}

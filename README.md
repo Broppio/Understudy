@@ -1,1 +1,43 @@
 # Understudy
+
+Roleplay and world-building with any character, on your own computer or phone, using the AI you choose.
+
+## Start it on a computer
+
+1. Install Node.js 20 or newer (the LTS version) from https://nodejs.org.
+2. Double-click `start-windows.bat`, or `start-mac-linux.command` on a Mac or Linux.
+3. Your browser opens http://localhost:4747. Go to Settings and connect an AI.
+
+There is nothing else to install. To update, replace every file except the `data` folder.
+
+## Connect an AI
+
+- **On your computer, free:** install Ollama or LM Studio, download a model, and start it. Understudy finds it in Settings. Bigger models stay in character better.
+- **With an API key:** Anthropic, OpenAI, OpenRouter, Google Gemini, Mistral, DeepSeek, or anything that works like the OpenAI API. These services charge for use.
+
+## Use it on an iPhone
+
+**Sharing your computer's library and AI.** In Settings on the computer, turn on phone access and scan the code. In Safari choose Share, then Add to Home Screen. The phone must be on the same Wi-Fi, and the computer must be awake with Understudy running.
+
+**On its own, anywhere.** The `public` folder is a complete app. This repository can host it: in Settings, Pages, set Source to GitHub Actions, then run the "Host the phone app" workflow from the Actions tab. After that, every push to `main` updates it. GitHub Free hosts sites from public repositories only.
+
+To host it elsewhere instead: put the contents of `public` on any web host with an https:// address, open that address in Safari, and choose Share, then Add to Home Screen. Everything, including your API key, is kept on the phone; the host only holds the app's files. This way needs iOS 17.4 or newer and a service with an API key. It cannot use AI on your computer.
+
+The two do not sync by themselves. Use Save a backup on one and Restore on the other.
+
+## Writing tips
+
+- Put `*actions*` in asterisks and write speech as plain text.
+- Write `((like this))` to talk to the AI out of character.
+- Press Let them act with an empty box and the scene continues without you.
+- For a character from an existing story, fill in the story title and its Fandom wiki. The AI then works from real reference text.
+
+## Adult content
+
+Off by default. When it is on in Settings, you still choose it for each scene, and it works only if every character is marked as an adult, nobody is a real person, and the connection allows it. Anthropic connections are never used for it.
+
+## Where things are
+
+- `data/` holds your library, scenes and API keys as plain files. Keep it private.
+- `public/core/` is the app itself. `prompts.js` holds all the instructions given to the AI.
+- `npm test` runs the tests.
