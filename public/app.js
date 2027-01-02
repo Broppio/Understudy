@@ -1,5 +1,6 @@
 import { page as chatPage } from './chat.js';
-import { h, api, events, state, refresh, toast, go, ask, face, field, textArea, textInput, check, download, needAI, standalone, setPair, NotPaired, showCode, enterCode } from './ui.js';
+import { micButton } from './mic.js';
+import { h, api, events, state, refresh, toast, go, ask, face, field, textArea, textInput, check, download, needAI, standalone, setPair, NotPaired, showCode, enterCode, money } from './ui.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
@@ -76,12 +77,13 @@ function scenes() {
   return h('div', { class: 'page' },
     h('header', {}, h('h1', {}, 'Who is in the scene tonight?')),
     !state.connections.length && h('div', { class: 'notice' }, standalone ? 'Connect an AI to begin. You need an API key from a service such as Anthropic or OpenRouter. ' : 'Connect an AI to begin. It can run on this computer or through an API key. ', h('a', { href: '#/settings' }, 'Open Settings')),
+    backupReminder(),
     h('div', { class: 'prompt' }, box, h('div', { class: 'row' },
       h('button', { class: 'btn main', onclick: () => begin('scene') }, 'Build the whole scene'),
       h('button', { class: 'btn', onclick: () => begin('character') }, 'Create a character'),
       h('a', { class: 'btn', href: '#/new' }, 'Use what I have'),
       h('button', { class: 'btn', onclick: async () => { try { go(`chat/${(await api('POST', 'chats', {})).id}`); } catch (e) { toast(e.message); } } }, 'Empty stage'),
-      codeButton())),
+      codeButton(), micButton(box))),
     h('section', {}, h('h2', {}, state.chats.length ? 'Your scenes' : 'Try one of these'),
       state.chats.length
         ? h('ul', { class: 'scenes' }, ...state.chats.map((c) => h('li', {},
@@ -94,6 +96,17 @@ function scenes() {
             if (await ask(`Delete "${c.title}"?`, 'The whole scene and its memory will be gone.', 'Delete scene')) { await api('DELETE', `chats/${c.id}`); route(); }
           } }, 'Delete'))))
         : scenarioEntries()));
+}
+
+// An iPhone keeps everything inside the app, so a copy outside it matters.
+function backupReminder() {
+  if (!standalone || !(state.chats.length || state.characters.some((c) => !c.id.startsWith('starter-')))) return null;
+  const last = state.settings.exportedAt;
+  if (Date.now() - (last ?? 0) < 7 * 864e5 || Number(localStorage.getItem('backup-later')) > Date.now()) return null;
+  const box = h('div', { class: 'notice' }, h('p', {}, last ? `You last saved a copy outside this app ${Math.floor((Date.now() - last) / 864e5)} days ago.` : 'You have not saved a copy outside this app yet. If the app is deleted, everything in it goes too.'),
+    h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn main', onclick: () => download('export', 'understudy-backup.json').then(() => box.remove()).catch((e) => toast(e.message)) }, 'Save a backup'),
+      h('button', { class: 'btn', onclick: () => { localStorage.setItem('backup-later', Date.now() + 2 * 864e5); box.remove(); } }, 'Later')));
+  return box;
 }
 
 const codeButton = () => h('button', { class: 'btn', onclick: enterCode }, 'Use a code');
@@ -161,6 +174,7 @@ const sides = (v, redraw) => h('div', { class: 'field', role: 'group', 'aria-lab
   v.watch = watch;
   redraw();
 } }, label))));
+const gameCheck = (v) => check('Use dice, stats and items in this scene', v, 'game', 'The app rolls the dice and keeps track of health and belongings. You can change this during the scene.');
 const pictureCheck = (v) => check('Allow pictures in this scene', v, 'pictures', state.settings.images ? 'Up to 10, and only when you ask for one. You can change this during the scene.' : 'Needs an image service, which you can connect in Settings.');
 
 function pickers(values, { you = true, cast = true } = {}) {
@@ -201,7 +215,7 @@ function createPage(kind) {
   sessionStorage.removeItem('request');
   const status = h('div');
   const parts = h('div');
-  const drawParts = () => parts.replaceChildren(sides(v, drawParts), pictureCheck(v));
+  const drawParts = () => parts.replaceChildren(sides(v, drawParts), gameCheck(v), pictureCheck(v));
   drawParts();
   const button = h('button', { class: 'btn main' }, kind === 'scene' ? 'Build the scene' : `Create the ${kind}`);
   const stop = h('button', { class: 'btn', hidden: true }, 'Stop');
@@ -275,6 +289,7 @@ function editor(coll, saved) {
       ...FORM[coll].map(([k, label, hint]) => field(label, textArea(v, k, { rows: 3 }), hint)),
       coll === 'scenarios' && secretField(),
       coll === 'characters' && field('Tags', h('input', { type: 'text', value: (v.tags ?? []).join(', '), oninput: (e) => { v.tags = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); } }), 'Separate with commas'),
+      coll === 'characters' && tunedLines(),
       coll === 'worlds' && loreFields(),
       v.references?.length && h('p', { class: 'soft small' }, 'Based on ', ...v.references.flatMap((r, i) => [i ? ', ' : '', h('a', { href: /^https:\/\//.test(r.url) ? r.url : '#', target: '_blank', rel: 'noreferrer' }, `${r.title} (${r.site})`)])),
       refine(),
@@ -287,6 +302,16 @@ function editor(coll, saved) {
     } });
     return h('div', {}, face({ ...v, id: v.id ?? v.name }, 'l'), input, h('div', { class: 'row', style: 'gap:2px 12px;margin-top:6px' }, h('button', { class: 'link', onclick: () => input.click() }, v.portrait ? 'Change picture' : 'Add picture'),
       v.portrait && h('button', { class: 'link', onclick: () => { v.portrait = ''; draw(); } }, 'Remove')));
+  }
+
+  function tunedLines() {
+    const t = v.tuning;
+    if (!t) return null;
+    const row = (text, key, x, better) => h('li', {}, h('span', {}, text, better && h('span', { class: 'soft small', style: 'display:block' }, `They would say: ${better}`)),
+      h('button', { class: 'link', 'aria-label': `Forget "${text}"`, onclick: () => { v.tuning = { ...t, [key]: t[key].filter((y) => y !== x) }; draw(); } }, 'Forget'));
+    return h('section', { class: 'tuned' }, h('h2', {}, 'How you have tuned their voice'),
+      t.good.length > 0 && h('div', {}, h('p', { class: 'label' }, 'Sounds right'), h('ul', {}, ...t.good.map((x) => row(x, 'good', x)))),
+      t.bad.length > 0 && h('div', {}, h('p', { class: 'label' }, 'Sounds off'), h('ul', {}, ...t.bad.map((x) => row(x.text, 'bad', x, x.better)))));
   }
 
   function secretField() {
@@ -314,7 +339,7 @@ function editor(coll, saved) {
       try {
         const r = await events('create', { kind: one, request: change.text, current: v, worldId: v.worldId, castIds: coll === 'scenarios' ? v.castIds : [], youId: v.youId }, (e) => { out.textContent = e.text; });
         if (!body.isConnected) return;
-        const keep = { portrait: v.portrait, worldId: v.worldId, castIds: v.castIds, youId: v.youId, references: v.references };
+        const keep = { portrait: v.portrait, worldId: v.worldId, castIds: v.castIds, youId: v.youId, references: v.references, tuning: v.tuning };
         v = { ...v, ...r.draft, ...keep };
         change.text = '';
         draw();
@@ -373,6 +398,7 @@ function newScene(coll, id, extra) {
     who,
     field('How does it open?', textArea(v, 'opening', { rows: 3, placeholder: 'Optional. For example: a night bus, nearly empty, the last stop already passed.' })),
     field('Direction for the AI', textArea(v, 'note', { rows: 2, placeholder: 'Optional. For example: slow burn, lots of dialogue, present tense.' })),
+    gameCheck(v),
     pictureCheck(v),
     h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => {
       try { const c = await api('POST', 'chats', v); go(`chat/${c.id}`); } catch (e) { toast(e.message); }
@@ -386,11 +412,23 @@ function newScene(coll, id, extra) {
 const PRESETS = [
   ['Anthropic', 'anthropic', 'https://api.anthropic.com'], ['OpenAI', 'openai', 'https://api.openai.com/v1'], ['OpenRouter', 'openai', 'https://openrouter.ai/api/v1'],
   ['Google Gemini', 'openai', 'https://generativelanguage.googleapis.com/v1beta/openai'], ['Mistral', 'openai', 'https://api.mistral.ai/v1'], ['DeepSeek', 'openai', 'https://api.deepseek.com/v1'],
-  ['Ollama', 'ollama', 'http://127.0.0.1:11434'], ['LM Studio', 'openai', 'http://127.0.0.1:1234/v1'], ['Another service', 'openai', ''],
+  ['Ollama', 'ollama', 'http://127.0.0.1:11434'], ['Strata', 'openai', 'http://127.0.0.1:8080/v1', 'strata'], ['LM Studio', 'openai', 'http://127.0.0.1:1234/v1'], ['Another service', 'openai', ''],
 ];
 
 // A phone on its own can only reach secure addresses, so local apps are left out there.
-const presets = PRESETS.filter((p) => !standalone || !p[2].startsWith('http:'));
+const presets = PRESETS.filter((p) => !standalone || !p[2].startsWith('http:') || p[3]);
+
+// Strata answers only on its own computer, so a phone reaches it through Understudy there.
+const linkStrata = () => {
+  const d = h('dialog', { class: 'wide', 'aria-label': 'Use Strata on this phone' }, h('h2', {}, 'Use Strata on this phone'),
+    h('p', {}, 'Strata runs on your computer and does not accept requests straight from a phone app. Link this phone to Understudy on the same computer instead:'),
+    h('ol', { class: 'steps' }, h('li', {}, 'On the computer, start Strata and open Understudy.'), h('li', {}, 'In Understudy’s Settings there, connect Strata, then press Turn on phone access.'), h('li', {}, 'Scan the code it shows with this phone’s camera, while both are on the same Wi-Fi.')),
+    h('p', { class: 'soft small' }, 'That opens the computer’s own library on this phone. To bring over something saved here, use Get code.'),
+    h('button', { class: 'btn main', onclick: () => d.close() }, 'Close'));
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+};
 
 function phoneSection() {
   const box = h('div');
@@ -412,8 +450,67 @@ function phoneSection() {
   return h('section', {}, h('h2', {}, 'Use on your phone'), box);
 }
 
+const plural = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
+
+function costSection() {
+  const { usage, month } = state.settings;
+  const row = ([m, u]) => h('li', { class: 'row end' }, h('span', {}, new Date(`${m}-15`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), h('span', { class: 'soft small', style: 'display:block' },
+    `${plural(u.requests, 'request')}, ${u.input.toLocaleString()} tokens read and ${u.output.toLocaleString()} written${u.pictures ? `, ${plural(u.pictures, 'picture')}` : ''}${u.recordings ? `, ${plural(u.recordings, 'recording')}` : ''}`)),
+    h('strong', {}, u.unpriced && u.unpriced === u.requests ? 'Price not known' : !u.unpriced && !u.cost ? 'Free' : `${u.unpriced ? 'At least ' : 'About '}${money(u.cost)}`));
+  const all = Object.entries(usage).sort().reverse();
+  return h('section', {}, h('h2', {}, 'Cost'), h('p', { class: 'soft', style: 'margin-bottom:14px' }, 'An estimate from what each service reports. Your service’s own bill is the one that counts. AI on your computer is free, and pictures and recordings are counted but not priced.'),
+    all.length ? h('ul', { class: 'costs' }, ...all.slice(0, 6).map(row)) : h('p', { class: 'soft small' }, 'Nothing used yet.'),
+    all.some(([, u]) => u.unpriced) && h('p', { class: 'soft small' }, 'Some requests used a service whose price is not known. Add it under Edit, More options on that connection.'));
+}
+
+const SPEECH_PRESETS = [['OpenAI', 'https://api.openai.com/v1', 'whisper-1'], ['Groq', 'https://api.groq.com/openai/v1', 'whisper-large-v3-turbo'], ['Another service', '', 'whisper-1']];
+function micSection() {
+  const now = state.settings.speech;
+  const box = h('div');
+  const edit = (v) => {
+    const note = h('p', { class: 'soft small', role: 'status' });
+    box.replaceChildren(field('Address', textInput(v, 'baseUrl'), 'Any service with OpenAI-style transcription, including one on your computer.'),
+      field('API key', h('input', { type: 'password', autocomplete: 'off', placeholder: now?.hasKey ? 'Saved. Type to replace it' : 'Leave empty to use the key from a connection to the same service', oninput: (e) => { v.apiKey = e.target.value; } })),
+      field('Model', textInput(v, 'model')), note,
+      h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => { try { await api('PUT', 'speech', v); toast('Speech service saved'); route(); } catch (e) { note.textContent = e.message; } } }, 'Save speech service'), h('button', { class: 'btn', onclick: () => route() }, 'Cancel')));
+  };
+  box.replaceChildren(now ? h('div', { class: 'row end' }, h('span', { style: 'overflow-wrap:anywhere' }, `${now.baseUrl.split('/')[2]}, ${now.model}`), h('span', { class: 'row' },
+    h('button', { class: 'link', onclick: () => edit({ ...now, apiKey: '' }) }, 'Edit'), h('button', { class: 'link', onclick: async () => { await api('DELETE', 'speech'); route(); } }, 'Remove')))
+    : h('div', { class: 'row' }, ...SPEECH_PRESETS.map(([name, baseUrl, model]) => h('button', { class: 'btn', onclick: () => edit({ baseUrl, model, apiKey: '' }) }, name))));
+  return h('section', {}, h('h2', {}, 'Microphone'), h('p', { class: 'soft', style: 'margin-bottom:14px' },
+    `Press Speak to talk instead of typing. ${now ? 'Recordings go to the service below to be written down.' : 'It uses your browser’s own speech recognition, which may send the sound to the browser’s maker.'} ${standalone ? 'On an iPhone Home Screen app, that often does not work, so a speech service is more reliable.' : 'Connect a speech service if your browser has none.'}`), box);
+}
+
+function backupSection() {
+  const box = h('div', { style: 'margin-top:26px' });
+  const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const open = async (b) => {
+    const found = await api('GET', `backups/${b.id}`);
+    const bring = async (items, label) => { try { const r = await api('POST', `backups/${b.id}/restore`, { items }); toast(`Brought back ${label ?? plural(r.restored, 'item')}`); d.close(); route(); } catch (e) { toast(e.message); } };
+    const missing = found.filter((x) => x.state === 'missing');
+    const name = { characters: 'Character', worlds: 'World', scenarios: 'Scenario', chats: 'Scene' };
+    const d = h('dialog', { class: 'wide', 'aria-label': 'Backup' }, h('h2', {}, when(b.at)),
+      h('p', {}, found.length ? 'These are not in your library now, or have changed since. Bringing one back never replaces what you have: an older version arrives as a copy.' : 'Everything in this backup is in your library, unchanged.'),
+      h('ul', { class: 'costs' }, ...found.map((x) => h('li', { class: 'row end' }, h('span', {}, x.name, h('span', { class: 'soft small', style: 'display:block' }, `${name[x.coll]}, ${x.state === 'missing' ? 'no longer here' : 'changed since'}`)),
+        h('button', { class: 'link', 'aria-label': `Bring back ${x.name}`, onclick: () => bring([x], x.name) }, 'Bring back')))),
+      h('div', { class: 'row' }, missing.length > 1 && h('button', { class: 'btn main', onclick: () => bring(missing) }, 'Bring back everything missing'),
+        h('button', { class: 'btn', onclick: () => download(`backups/${b.id}/file`, `understudy-${b.id}.json`).catch((e) => toast(e.message)) }, 'Save as a file'), h('button', { class: 'btn', onclick: () => d.close() }, 'Close')));
+    d.addEventListener('close', () => d.remove());
+    document.body.append(d);
+    d.showModal();
+  };
+  const show = ({ list, folder }) => box.replaceChildren(h('h3', {}, 'Automatic backups'),
+    h('p', { class: 'soft small', style: 'margin:4px 0 12px' }, standalone ? 'Made every day you use the app, and before you delete something. They protect against mistakes, but they live inside this app, so also save one to Files now and then.' : 'Made every day you use the app, and before you delete something. The oldest are cleared after about two weeks.'),
+    h('ul', { class: 'costs' }, ...list.map((b) => h('li', { class: 'row end' }, h('span', {}, when(b.at), h('span', { class: 'soft small', style: 'display:block' }, `${plural(b.characters, 'character')}, ${plural(b.worlds, 'world')}, ${plural(b.chats, 'scene')}`)),
+      h('button', { class: 'link', 'aria-label': `Open the backup from ${when(b.at)}`, onclick: () => open(b).catch((e) => toast(e.message)) }, 'Open')))),
+    h('button', { class: 'btn', onclick: () => api('POST', 'backups', {}).then(show).catch((e) => toast(e.message)) }, 'Back up now'),
+    folder && h('p', { class: 'soft small', style: 'margin-top:12px;overflow-wrap:anywhere' }, `Kept in the backups folder inside ${folder}`));
+  api('GET', 'backups').then(show).catch((e) => toast(e.message));
+  return box;
+}
+
 const IMAGE_PRESETS = [['OpenRouter', 'openrouter', 'https://openrouter.ai/api/v1'], ['OpenAI', 'openai', 'https://api.openai.com/v1'],
-  ['Stable Diffusion on this computer', 'sd', 'http://127.0.0.1:7860'], ['Another service', 'openai', '']].filter((p) => !standalone || !p[2].startsWith('http:'));
+  ['Stable Diffusion on this computer', 'sd', 'http://127.0.0.1:7860'], ['Strata', 'openai', 'http://127.0.0.1:8080/v1'], ['Another service', 'openai', '']].filter((p) => !standalone || !p[2].startsWith('http:'));
 
 function imageSection() {
   const now = state.settings.images;
@@ -454,12 +551,13 @@ function settings() {
       const found = await api('GET', 'detect');
       const fresh = found.filter((f) => !state.connections.some((c) => c.baseUrl.replace('localhost', '127.0.0.1') === f.baseUrl));
       local.replaceChildren(...(fresh.length ? fresh.map((f) => h('div', { class: 'notice row end' },
-        h('span', {}, `${f.name} is running here${f.models.length ? ` with ${f.models.length} ${f.models.length === 1 ? 'model' : 'models'}` : ', but it has no models yet'}`),
+        h('span', {}, f.needsKey ? `${f.name} is running here and asks for its API key` : `${f.name} is running here${f.models.length ? ` with ${f.models.length} ${f.models.length === 1 ? 'model' : 'models'}` : ', but it has no models yet'}`),
         h('button', { class: 'btn main', onclick: async () => {
-          try { await api('POST', 'connections', { name: f.name, kind: f.kind, baseUrl: f.baseUrl, model: f.models[0] ?? '' }); toast(`Connected ${f.name}`); } catch (e) { toast(e.message); }
+          if (f.needsKey) return edit({ name: f.name, app: f.app, kind: f.kind, baseUrl: f.baseUrl, model: '', adultOk: true });
+          try { await api('POST', 'connections', { name: f.name, app: f.app, kind: f.kind, baseUrl: f.baseUrl, model: f.models[0] ?? '' }); toast(`Connected ${f.name}`); } catch (e) { toast(e.message); }
           route();
         } }, `Connect ${f.name}`)))
-        : [h('p', { class: 'soft small' }, found.length ? '' : 'No AI app is running on this computer right now. Ollama and LM Studio are free: start one, then ', !found.length && h('button', { class: 'link', onclick: scan }, 'look again'))]));
+        : [h('p', { class: 'soft small' }, found.length ? '' : 'No AI app is running on this computer right now. Ollama, LM Studio and Strata are free: start one, then ', !found.length && h('button', { class: 'link', onclick: scan }, 'look again'))]));
     } catch (e) { local.replaceChildren(h('p', { class: 'soft' }, e.message)); }
   };
 
@@ -473,11 +571,12 @@ function settings() {
       if (b.contextTokens === '') delete b.contextTokens;
       const r = await api(v.id ? 'PUT' : 'POST', v.id ? `connections/${v.id}` : 'connections', b);
       v.id = r.id; v.hasKey = r.hasKey;
+      if (v.app) { v.model = r.model; const box = form.querySelector('input[list=models]'); if (box) box.value = r.model; }
       return r;
     };
     form.replaceChildren(h('section', {}, h('h2', {}, c.id ? `Edit ${c.name}` : `Connect ${c.name || 'a service'}`),
       field('Name', textInput(v, 'name')),
-      field('Address', textInput(v, 'baseUrl', { placeholder: 'https://example.com/v1' }), v.kind === 'openai' ? 'Any service that works like the OpenAI API. Usually ends in /v1.' : null),
+      field('Address', textInput(v, 'baseUrl', { placeholder: 'https://example.com/v1' }), v.app === 'strata' ? 'The address Strata shows when it starts, with /v1 at the end. Start a model in Strata first.' : v.kind === 'openai' ? 'Any service that works like the OpenAI API. Usually ends in /v1.' : null),
       field('API key', h('input', { type: 'password', autocomplete: 'off', placeholder: v.hasKey ? 'Saved. Type to replace it' : standalone ? 'Paste your key' : 'Leave empty for AI on this computer', oninput: (e) => { v.apiKey = e.target.value; } }), `Kept on this ${standalone ? 'phone' : 'computer'} and sent only to the address above.`),
       field('Model', textInput(v, 'model', { list: 'models' })), models,
       h('div', { class: 'row', style: 'margin:-6px 0 18px' }, h('button', { class: 'btn', onclick: async () => {
@@ -491,7 +590,9 @@ function settings() {
       } }, 'Test and list models')), note,
       h('details', { class: 'field' }, h('summary', {}, 'More options'), h('div', { class: 'two', style: 'margin-top:14px' },
         field('Context size in tokens', textInput(v, 'contextTokens'), 'How much story it can hold at once. Higher needs more memory or costs more.'),
-        v.kind !== 'anthropic' && field('Temperature', textInput(v, 'temperature', { placeholder: 'Service default' }), '0 is steady, 1 and up is wilder.'))),
+        v.kind !== 'anthropic' && field('Temperature', textInput(v, 'temperature', { placeholder: 'Service default' }), '0 is steady, 1 and up is wilder.'),
+        field('Price of a million tokens read', textInput(v, 'priceIn', { inputmode: 'decimal', placeholder: 'In dollars' }), v.kind === 'anthropic' ? 'Leave empty to use the prices built into this version.' : 'For the cost meter. Your service lists its prices. AI on your computer and OpenRouter need nothing here.'),
+        field('Price of a million tokens written', textInput(v, 'priceOut', { inputmode: 'decimal', placeholder: 'In dollars' })))),
       v.kind !== 'anthropic' ? check('This service allows adult content', v, 'adultOk', 'Tick this only if its terms allow it. Many hosted services do not.') : h('p', { class: 'soft small field' }, 'Anthropic does not allow explicit sexual content, so adult scenes never use this connection.'),
       h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => { try { await persist(); toast('Connection saved'); route(); } catch (e) { toast(e.message); } } }, 'Save connection'),
         h('button', { class: 'btn', onclick: () => route() }, 'Cancel'))));
@@ -512,8 +613,10 @@ function settings() {
         h('button', { class: 'link', onclick: () => edit(c) }, 'Edit'),
         h('button', { class: 'link', onclick: async () => { if (await ask(`Remove ${c.name}?`, 'Its saved key will be deleted too.', 'Remove connection')) { await api('DELETE', `connections/${c.id}`); route(); } } }, 'Remove')))),
       h('p', { style: 'margin:22px 0 10px;font-weight:600' }, 'Connect a service'),
-      h('div', { class: 'row' }, ...presets.map(([name, kind, baseUrl]) => h('button', { class: 'btn', onclick: () => edit({ name: baseUrl ? name : '', kind, baseUrl, model: state.kinds[kind].model, adultOk: /127\.0\.0\.1/.test(baseUrl) }) }, name)))),
+      h('div', { class: 'row' }, ...presets.map(([name, kind, baseUrl, app]) => h('button', { class: 'btn', onclick: () => (app && standalone ? linkStrata() : edit({ name: baseUrl ? name : '', app, kind, baseUrl, model: state.kinds[kind].model, adultOk: /127\.0\.0\.1/.test(baseUrl) })) }, name)))),
     form,
+    costSection(),
+    micSection(),
     imageSection(),
     h('section', {}, h('h2', {}, 'Adult content'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.adult.enabled, onchange: (e) => (e.target.checked ? confirmAdult() : put({ adult: { enabled: false } })) }),
@@ -524,7 +627,8 @@ function settings() {
     h('section', {}, h('h2', {}, 'Lighting'), h('div', { class: 'row' }, ...[['dark', 'Lights down'], ['light', 'Lights up']].map(([k, l]) => h('button', { class: 'btn', 'aria-pressed': String(s.theme === k), style: s.theme === k ? 'border-color:var(--lamp)' : '', onclick: () => put({ theme: k }) }, l)))),
     !standalone && phoneSection(),
     h('section', {}, h('h2', {}, 'Your data'), h('p', { class: 'soft', style: 'margin-bottom:14px' }, `Everything is stored on ${standalone ? 'this phone. Deleting the app deletes it too, so save a backup now and then' : 'the computer running Understudy'}. A backup holds your characters, worlds, scenarios and scenes. It leaves out API keys and pictures, and can be restored on another device.`),
-      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => download('export', 'understudy-backup.json').catch((e) => toast(e.message)) }, 'Save a backup'), importButton('Restore or import'), codeButton())));
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => download('export', 'understudy-backup.json').catch((e) => toast(e.message)) }, 'Save a backup'), importButton('Restore or import'), codeButton()),
+      backupSection()));
   node.classList.add('narrow');
   node.addEventListener('shown', scan);
   return node;

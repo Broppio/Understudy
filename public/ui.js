@@ -121,6 +121,8 @@ export async function savePicture(src, title) {
   await hand(new File([blob], name, { type: blob.type }));
 }
 
+export const money = (n) => (n === 0 ? '$0' : n < 0.01 ? 'less than 1 cent' : n < 1 ? `${(n * 100).toFixed(n < 0.1 ? 1 : 0)} cents` : `$${n.toFixed(2)}`);
+
 let timer;
 export function toast(text) {
   const t = document.getElementById('toast');

@@ -1,3 +1,4 @@
+import { tuningText } from './tuning.js';
 import { isLocal } from './providers.js';
 
 export const estimateTokens = (t) => Math.ceil((t?.length ?? 0) / 3.6);
@@ -40,7 +41,7 @@ const SHEET = [['age', 'Age'], ['source', 'From'], ['appearance', 'Appearance'],
 
 export function sheet(c, me = 'the user', { brief = false } = {}) {
   const keep = brief ? ['age', 'source', 'appearance', 'personality', 'abilities'] : SHEET.map((s) => s[0]);
-  return [`## ${c.name}`, c.tagline, ...SHEET.filter(([k]) => keep.includes(k) && c[k]).map(([k, l]) => `${l}: ${fill(c[k], me, c.name)}`)]
+  return [`## ${c.name}`, c.tagline, ...SHEET.filter(([k]) => keep.includes(k) && c[k]).map(([k, l]) => `${l}: ${fill(c[k], me, c.name)}`), !brief && tuningText(c.tuning)]
     .filter(Boolean).join('\n');
 }
 
@@ -119,6 +120,8 @@ Do not write sexual scenes, erotic roleplay or explicit sexual description. Roma
       ...(world.lore ?? []).filter((l) => l.always).map((l) => `${l.title}: ${l.text}`)].filter(Boolean).map((t) => fill(t, me, '')).join('\n'));
   }
   if (cast.length) parts.push(`# Characters you play\n${cast.map((c) => sheet(c, me)).join('\n\n')}`);
+  const others = Object.entries(chat.tuning ?? {}).filter(([n]) => !cast.some((c) => c.name.toLowerCase() === n));
+  if (others.length) parts.push(`# How other people here sound\n${others.map(([, t]) => `## ${t.name}\n${tuningText(t)}`).join('\n\n')}`);
   if (you) parts.push(`# The user's character\n${sheet(you, me, { brief: true })}`);
   if (scenario) {
     parts.push(['# Scenario', scenario.setup, scenario.goal && `${me}'s aim: ${scenario.goal}`, scenario.tone && `Tone: ${scenario.tone}`,
@@ -173,7 +176,7 @@ export function memoryText(chat) {
     .filter(Boolean).join('\n\n');
 }
 
-export function turnDirective({ mode, speaker, cast, you, chat, lore, quiet }) {
+export function turnDirective({ mode, speaker, cast, you, chat, lore, quiet, game }) {
   const parts = [];
   if (lore.length) parts.push(`World details that matter now:\n${lore.map((l) => `- ${l.title}: ${l.text}`).join('\n')}`);
   if (chat.note) parts.push(`Direction from the user for how to write this scene: ${chat.note}`);
@@ -194,6 +197,7 @@ export function turnDirective({ mode, speaker, cast, you, chat, lore, quiet }) {
   } else {
     parts.push(`Write the next turn as [[${speaker.name}]] only. Do not write for ${you.name}.`);
   }
+  if (game && mode !== 'suggest') parts.push(game);
   parts.push(TALK_REMINDER);
   return `[${parts.join('\n\n')}]`;
 }

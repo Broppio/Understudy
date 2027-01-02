@@ -206,3 +206,33 @@ dialog textarea.code+p{margin-top:8px}
 @media (hover:none){.tools{opacity:1}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .scenes li>.link+.link{margin-left:14px}
+
+.rate{display:flex;gap:14px;margin-top:4px;font:400 13px/1.5 var(--ui);color:var(--soft)}
+.rate .link{font-size:13px;color:var(--soft)}
+.notes{list-style:none;margin:0 0 14px;padding:0 0 0 177px;font:500 14px/1.6 var(--ui);color:var(--lamp)}
+.belongings{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.belongings:not(:empty){margin-bottom:8px}
+.belongings .link{text-align:left;font-size:14px}
+.mic[aria-pressed=true]{background:var(--lamp);color:#141a3c}
+.sheet{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.sheet summary{font-weight:600;cursor:pointer}
+.sheet>*+*{margin-top:12px}
+.sheet .row{flex-wrap:nowrap}
+.sheet meter{flex:1;min-width:0;height:14px}
+.sheet input[type=text]{min-width:0;flex:1}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;font-size:14px}
+.stats label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.stats input{width:62px;padding:6px 8px;font:inherit;font-size:16px;color:var(--text);background:var(--flat);border:1px solid var(--line);border-radius:8px}
+.items{list-style:none;padding:0;margin:0}
+.items li{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:15px;flex-wrap:wrap}
+.items .name{flex:1;min-width:90px;overflow-wrap:anywhere}
+.items select{width:auto;max-width:88px;padding:4px 4px;font-size:14px}
+@media (min-width:1081px){.sheet{padding:10px}.items li{gap:7px;font-size:14px}.items select{max-width:72px}.items .name{min-width:60px}}
+.costs,.tuned ul{list-style:none;padding:0;margin:0 0 16px}
+.costs li,.tuned li{display:flex;justify-content:space-between;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
+.costs li>span,.tuned li>span{min-width:0;overflow-wrap:anywhere}
+.tuned .label{font-weight:600;margin:14px 0 6px}
+.steps{margin:0 0 16px;padding-left:22px}
+.steps li{margin:8px 0}
+dialog{max-height:calc(100dvh - 32px);overflow:auto}
+@media (max-width:760px){.notes{padding-left:0}}

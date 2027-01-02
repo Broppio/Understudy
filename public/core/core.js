@@ -4,6 +4,11 @@ import * as Q from './prompts.js';
 import { research } from './research.js';
 import { IMAGE_KINDS, draw, writePrompt, listImageModels } from './images.js';
 import { makeCode, readCode } from './codes.js';
+import * as G from './game.js';
+import { cleanTuning, spoken, tune } from './tuning.js';
+import { tally, blank } from './cost.js';
+import { createBackups, compare, restore } from './backup.js';
+import { transcribe } from './speech.js';
 import { importCard, exportCard, fromBase64 } from './cards.js';
 
 export class HttpError extends Error {
@@ -13,10 +18,10 @@ const must = (v, message, status = 404) => { if (!v) throw new HttpError(status,
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 
 const FIELDS = {
-  characters: ['name', 'tagline', 'source', 'age', 'ageGroup', 'realPerson', 'appearance', 'personality', 'voice', 'backstory', 'abilities', 'relationships', 'goals', 'limits', 'greeting', 'examples', 'tags', 'portrait', 'unsure', 'references'],
+  characters: ['name', 'tagline', 'source', 'age', 'ageGroup', 'realPerson', 'appearance', 'personality', 'voice', 'backstory', 'abilities', 'relationships', 'goals', 'limits', 'greeting', 'examples', 'tags', 'portrait', 'unsure', 'references', 'tuning'],
   worlds: ['name', 'tagline', 'source', 'overview', 'rules', 'tone', 'lore', 'unsure', 'references'],
   scenarios: ['name', 'tagline', 'worldId', 'castIds', 'youId', 'setup', 'goal', 'secret', 'opening', 'tone'],
-  connections: ['name', 'kind', 'baseUrl', 'model', 'apiKey', 'contextTokens', 'temperature', 'adultOk'],
+  connections: ['name', 'kind', 'baseUrl', 'model', 'apiKey', 'contextTokens', 'temperature', 'adultOk', 'app', 'priceIn', 'priceOut'],
 };
 const KIND_OF = { characters: 'character', worlds: 'world', scenarios: 'scenario', chats: 'scene' };
 const LISTS = ['tags', 'unsure', 'references', 'castIds', 'lore'];
@@ -25,7 +30,7 @@ function clean(coll, body) {
   const x = pick(body, FIELDS[coll]);
   for (const k of LISTS) if (k in x) x[k] = Array.isArray(x[k]) ? x[k].filter((v) => v != null) : [];
   for (const [k, v] of Object.entries(x)) {
-    if (typeof v === 'number' && !['contextTokens', 'temperature'].includes(k)) x[k] = String(v);
+    if (typeof v === 'number' && !['contextTokens', 'temperature', 'priceIn', 'priceOut'].includes(k)) x[k] = String(v);
   }
   if (x.lore) {
     x.lore = x.lore.map((l) => ({
@@ -33,6 +38,7 @@ function clean(coll, body) {
       keys: (Array.isArray(l.keys) ? l.keys : []).map(String),
     }));
   }
+  if ('tuning' in x) { x.tuning = cleanTuning(x.tuning); if (!x.tuning) delete x.tuning; }
   if (x.portrait && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(x.portrait)) x.portrait = '';
   return x;
 }
@@ -43,6 +49,25 @@ export function createCore({ disk, localApps, canDetect = true }) {
   const db = new Store(disk);
   const busy = new Map(); // chat id -> AbortController
   const abortBusy = (id) => busy.get(id)?.abort();
+
+  // Everything except keys, settings and drawn pictures, which are too large.
+  const snapshot = () => ({
+    understudy: 1, ...Object.fromEntries(['characters', 'worlds', 'scenarios'].map((k) => [k, [...db[k].values()]])),
+    chats: [...db.chats.values()].map((ch) => ({ ...ch, messages: ch.messages.map(({ pictures, ...x }) => x) })),
+  });
+  const backups = createBackups({ db, disk, snapshot });
+
+  // ---------- What it costs ----------
+
+  const monthNow = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+  function count(chat, change) {
+    const m = monthNow();
+    db.settings.usage = Object.fromEntries(Object.entries({ ...db.settings.usage, [m]: change(db.settings.usage?.[m]) }).sort().slice(-12));
+    db.saveSettings();
+    if (chat && db.chats.has(chat.id)) { chat.usage = change(chat.usage); db.saveChat(chat); }
+  }
+  const metered = (conn, chat) => ({ ...conn, contextTokens: Number(conn.contextTokens) || P.KINDS[conn.kind].contextTokens, meter: (u) => count(chat, (t) => tally(t, conn, u)) });
+  const addOne = (k) => (t) => ({ ...blank(), ...t, [k]: (t?.[k] ?? 0) + 1 });
 
   const publicConn = ({ apiKey, ...c }) => ({ ...c, hasKey: !!apiKey, local: P.isLocal(c), adultAllowed: Q.adultAllowedOn(c) });
   const defaultConn = () => db.connections.get(db.settings.connectionId) ?? [...db.connections.values()][0] ?? null;
@@ -72,9 +97,15 @@ export function createCore({ disk, localApps, canDetect = true }) {
     for (const id of ids) if (!kept.has(id)) disk.remove(`pictures/${id}`);
   }
 
+  const peopleOf = (chat) => [...castOf(chat), youOf(chat)].filter((c) => c?.id);
+  const gameView = (chat) => {
+    const { on, difficulty, stats } = G.gameOf(chat);
+    return { on, difficulty, stats, people: on ? G.standing(chat, peopleOf(chat)) : {}, check: on ? G.pending(chat) : null };
+  };
+
   function chatView(chat) {
     return {
-      ...chat, cast: castOf(chat), you: youOf(chat),
+      ...chat, cast: castOf(chat), you: youOf(chat), game: gameView(chat), usage: { ...blank(), ...chat.usage },
       world: db.worlds.get(chat.worldId) ?? null, scenario: db.scenarios.get(chat.scenarioId) ?? null,
       adultBlock: blockFor(chat), pictures: picturesOf(chat), pictureBlock: pictureBlock(chat), busy: busy.has(chat.id),
     };
@@ -90,7 +121,8 @@ export function createCore({ disk, localApps, canDetect = true }) {
     };
   }
 
-  const publicImages = () => { const i = db.settings.images; return i && { kind: i.kind, baseUrl: i.baseUrl, model: i.model, hasKey: !!imageKey(i) }; };
+  const publicService = (i) => i && { kind: i.kind, baseUrl: i.baseUrl, model: i.model, hasKey: !!imageKey(i) };
+  const publicImages = () => publicService(db.settings.images);
   // An image service at the same address as a text connection can share its key.
   function imageKey(i) {
     if (i.apiKey) return i.apiKey;
@@ -103,7 +135,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
     characters: [...db.characters.values()], worlds: [...db.worlds.values()], scenarios: [...db.scenarios.values()],
     connections: [...db.connections.values()].map(publicConn),
     chats: [...db.chats.values()].map(chatSummary).sort((a, b) => b.updatedAt - a.updatedAt),
-    settings: { images: publicImages(), theme: db.settings.theme, adult: db.settings.adult, connectionId: defaultConn()?.id ?? null }, kinds: P.KINDS,
+    settings: { images: publicImages(), speech: publicService(db.settings.speech), usage: db.settings.usage ?? {}, month: monthNow(), exportedAt: db.settings.exportedAt ?? null, theme: db.settings.theme, adult: db.settings.adult, connectionId: defaultConn()?.id ?? null }, kinds: P.KINDS,
   });
 
   // ---------- Scenes ----------
@@ -127,6 +159,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
       people: Object.fromEntries([...cast, you].filter(Boolean).map((c) => [c.id, copy(c)])),
       length: 'medium', note: String(body.note ?? ''), facts: '', memory: { text: '', through: null }, adult: false, connectionId: null, messages: [],
       lead: you ? null : lead?.name ?? null, pictures: { on: body.pictures === true, limit: 10, used: 0, style: '' },
+      ...(body.game === true && { game: { on: true } }),
     };
     // Without the user in it, a scene opens on the scenario's text only if nobody it speaks to is missing.
     const spoken = scenario?.opening ?? '';
@@ -192,12 +225,14 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const asked = speaker;
     if (speaker !== 'auto' && speaker !== 'narrator') speaker = cast.find((c) => c.id === speaker) ?? 'auto';
 
-    const ctx = { ...conn, contextTokens: Number(conn.contextTokens) || P.KINDS[conn.kind].contextTokens };
+    const ctx = metered(conn, chat);
+    const people = peopleOf(chat);
+    const playing = G.gameOf(chat).on && mode !== 'suggest';
     const source = mode === 'regenerate' ? chat.messages.slice(0, -1) : chat.messages;
     const recent = Q.transcript(source.slice(-4));
     const lore = Q.triggeredLore(world, recent);
     const system = Q.sceneSystem({ cast, you, world, scenario: db.scenarios.get(chat.scenarioId), chat, adult });
-    const tail = Q.turnDirective({ mode, speaker, cast, you, chat, lore, quiet: quietOne(cast, source) });
+    const tail = Q.turnDirective({ mode, speaker, cast, you, chat, lore, quiet: quietOne(cast, source), game: playing ? G.brief(chat, people, source) : '' });
     const reserve = Math.min(2048, ctx.contextTokens * 0.2);
     const room = ctx.contextTokens - Q.estimateTokens(system + tail + Q.memoryText(chat)) - reserve;
     const history = await keepMemory(chat, ctx, Math.max(600, room), [...unsummarised(chat, source)], signal, (text) => send({ type: 'status', text }));
@@ -213,7 +248,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
       let s = P.stripThinking(t);
       if (mode === 'suggest') return Q.unquote(s.replace(/^\s*\[\[[^\]]*\]\]\s*/, '').split('[[')[0]); // only the user's own part
       // Hold back an unfinished tag at the very end while streaming.
-      return Q.unquote(Q.cutAtUser(s, you?.name).text);
+      return Q.unquote(G.strip(Q.cutAtUser(s, you?.name).text));
     };
     try {
       for await (const part of P.stream(ctx, req)) {
@@ -233,14 +268,20 @@ export function createCore({ disk, localApps, canDetect = true }) {
       return { text };
     }
     if (text && db.chats.has(chat.id)) {
+      // For a retry, what the old version did no longer counts.
+      const changes = playing ? G.readEvents(Q.cutAtUser(P.stripThinking(raw), you?.name).text, { ...chat, messages: source }, people, chat.youId) : [];
+      const note = (msg, i) => { if (changes.length) { msg.events = Array.from({ length: msg.variants.length }, (_, k) => msg.events?.[k] ?? []); msg.events[i].push(...changes); } };
       if (mode === 'continue') {
         last.variants[last.active] = `${last.variants[last.active].trimEnd()}\n\n${text.replace(new RegExp(`^\\[\\[${last.speakerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\]\\s*`), '')}`;
+        note(last, last.active);
       } else if (mode === 'regenerate') {
         last.variants.push(text);
         last.active = last.variants.length - 1;
+        note(last, last.active);
       } else {
         const who = speaker === 'narrator' || (speaker === 'auto' && !cast.length) ? { id: null, name: 'Narrator' } : speaker === 'auto' ? cast[0] : speaker;
         chat.messages.push({ ...message('ai', who.id, who.name, text), asked });
+        note(chat.messages.at(-1), 0);
       }
       db.saveChat(chat);
     }
@@ -267,11 +308,12 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const msg = chat.messages[at];
     const conn = must(db.connections.get(chat.connectionId) ?? defaultConn(), 'Connect an AI in Settings first.', 400);
     send({ type: 'status', text: 'Composing the picture' });
-    const prompt = await writePrompt({ ...conn, contextTokens: Number(conn.contextTokens) || P.KINDS[conn.kind].contextTokens },
+    const prompt = await writePrompt(metered(conn, chat),
       { cast: castOf(chat), you: youOf(chat), world: db.worlds.get(chat.worldId), messages: chat.messages.slice(Math.max(0, at - 2), at + 1), style: pics.style }, signal);
     send({ type: 'status', text: 'Drawing. This can take a minute' });
     const src = await draw(imageConn(), prompt, signal);
     signal.throwIfAborted();
+    count(chat, addOne('pictures'));
     if (!db.chats.has(chat.id)) return { chat: null };
     const id = crypto.randomUUID();
     disk.write(`pictures/${id}`, { src });
@@ -302,7 +344,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
 
   async function create(body, send, signal) {
     const stored = must(db.connections.get(body.connectionId) ?? defaultConn(), 'Connect an AI in Settings first.', 400);
-    const conn = { ...stored, contextTokens: Number(stored.contextTokens) || P.KINDS[stored.kind].contextTokens };
+    const conn = metered(stored, null);
     const request = must(String(body.request ?? '').trim(), 'Describe what you want to create.', 400);
     const common = { conn, signal, send, wiki: body.wiki, lookup: !!body.lookup };
     const context = [
@@ -351,7 +393,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
     const people = cast.map((c) => save('characters', c));
     const me = save('characters', you);
     const scenario = db.put('scenarios', { ...clean('scenarios', sc), worldId: w.id, castIds: people.map((c) => c.id), youId: me.id });
-    return { chat: startChat({ scenarioId: scenario.id, watch: body.watch, pictures: body.pictures }), problems };
+    return { chat: startChat({ scenarioId: scenario.id, watch: body.watch, pictures: body.pictures, game: body.game }), problems };
   }
 
   const worldBrief = (w) => `The world:\n${w.name}. ${w.overview ?? ''}\n${w.rules ?? ''}\nPlaces and people: ${(w.lore ?? []).map((l) => l.title).join(', ')}`;
@@ -391,11 +433,39 @@ export function createCore({ disk, localApps, canDetect = true }) {
       db.saveSettings();
       return json(publicImages());
     }
+    if (a === 'speech') {
+      if (m === 'DELETE') db.settings.speech = null;
+      else if (m === 'PUT') {
+        const old = db.settings.speech;
+        const x = { baseUrl: String(body.baseUrl ?? '').trim(), model: String(body.model ?? '').trim(), apiKey: String(body.apiKey ?? '').trim() };
+        let u;
+        try { u = new URL(x.baseUrl); } catch { /* checked below */ }
+        must(u && /^https?:$/.test(u.protocol), 'The address must start with http:// or https://.', 400);
+        if (!x.apiKey && old && new URL(old.baseUrl).origin === u.origin) x.apiKey = old.apiKey;
+        db.settings.speech = x;
+      } else throw new HttpError(405, 'Not supported.');
+      db.saveSettings();
+      return json(publicService(db.settings.speech));
+    }
+    if (key === 'POST transcribe') {
+      const s = must(db.settings.speech, 'Connect a speech service in Settings first.', 400);
+      const text = await transcribe({ ...s, apiKey: imageKey(s) }, body);
+      count(db.chats.get(body.chatId), addOne('recordings'));
+      return json({ text });
+    }
+    if (a === 'backups') {
+      if (!id && m === 'GET') return json({ list: backups.list(), folder: disk.folder ?? null });
+      if (!id && m === 'POST') { await backups.make(); return json({ list: backups.list(), folder: disk.folder ?? null }); }
+      const data = must(await backups.read(id), 'That backup could not be read.');
+      if (c === 'file' && m === 'GET') { db.settings.exportedAt = Date.now(); db.saveSettings(); return { file: JSON.stringify(data), name: `understudy-${id}.json` }; }
+      if (!c && m === 'GET') return json(compare(db, snapshot, data));
+      if (c === 'restore' && m === 'POST') return json({ restored: restore(db, data, Array.isArray(body.items) ? body.items : compare(db, snapshot, data).filter((x) => x.state === 'missing')) });
+    }
     if (key === 'GET detect') return json(canDetect ? await P.detectLocal(localApps) : []);
     if (key === 'GET export') {
-      const data = { understudy: 1, ...Object.fromEntries(['characters', 'worlds', 'scenarios', 'chats'].map((k) => [k, [...db[k].values()]])) };
-      data.chats = data.chats.map((ch) => ({ ...ch, messages: ch.messages.map(({ pictures, ...x }) => x) })); // pictures are too large for a backup
-      return { file: JSON.stringify(data), name: 'understudy-backup.json' };
+      db.settings.exportedAt = Date.now();
+      db.saveSettings();
+      return { file: JSON.stringify(snapshot()), name: 'understudy-backup.json' };
     }
     if (key === 'POST codes') return json(await addFromCode(body.code));
     if (key === 'POST import') return json(importFile(body));
@@ -417,6 +487,15 @@ export function createCore({ disk, localApps, canDetect = true }) {
         x.name = String(x.name || 'My AI').slice(0, 60);
         x.contextTokens = Math.min(1e6, Math.max(2048, Number(x.contextTokens) || P.KINDS[x.kind].contextTokens));
         x.temperature = x.temperature === '' || x.temperature == null ? null : Math.min(2, Math.max(0, Number(x.temperature) || 0));
+        for (const k of ['priceIn', 'priceOut']) x[k] = x[k] === '' || x[k] == null || !Number.isFinite(Number(x[k])) ? null : Math.min(1e4, Math.max(0, Number(x[k])));
+        x.app = x.app === 'strata' && x.kind === 'openai' ? 'strata' : '';
+        if (x.app) { // fill in what Strata says about itself, if it is running
+          const s = await P.askStrata(x).catch(() => null);
+          if (s) {
+            if (!s.models.includes(x.model)) x.model = s.models[0] ?? x.model;
+            if (s.contextTokens && !body.contextTokens) x.contextTokens = Math.min(64000, Math.max(2048, s.contextTokens));
+          }
+        }
         const saved = db.put('connections', x);
         if (!db.connections.has(db.settings.connectionId)) { db.settings.connectionId = saved.id; db.saveSettings(); }
         return json(publicConn(saved));
@@ -438,6 +517,22 @@ export function createCore({ disk, localApps, canDetect = true }) {
             if (body.pictures.limit !== undefined) p.limit = Math.min(50, Math.max(1, Math.round(Number(body.pictures.limit)) || 10));
             if (body.pictures.style !== undefined) p.style = String(body.pictures.style).slice(0, 200);
             chat.pictures = p;
+          }
+          if (body.game) {
+            idle(chat);
+            const g = { ...G.gameOf(chat) };
+            if (body.game.on !== undefined) g.on = body.game.on === true;
+            if (body.game.difficulty !== undefined) g.difficulty = G.cleanDifficulty(body.game.difficulty);
+            if (body.game.stats !== undefined) g.stats = G.cleanStats(body.game.stats);
+            const p = body.game.person;
+            if (p && peopleOf(chat).some((x) => x.id === p.id)) {
+              const old = Object.hasOwn(g.people, p.id) ? g.people[p.id] : {};
+              const max = p.max ?? old.max;
+              // Someone unhurt stays unhurt when their maximum changes.
+              const hp = old.hp == null || old.hp === (old.max ?? 10) ? max : old.hp;
+              g.people = { ...g.people, [p.id]: G.cleanPerson({ ...old, max, hp, stats: { ...old.stats, ...p.stats } }, g.stats) };
+            }
+            chat.game = g;
           }
           // Step into a role, or out of it (null) to watch. Whoever you leave is played by the AI.
           if (body.youId !== undefined && body.youId !== chat.youId) {
@@ -461,7 +556,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
         const at = chat.messages.findIndex((x) => x.id === body.messageId);
         must(at >= 0, 'That turn no longer exists.');
         const copy = structuredClone(chat);
-        delete copy.id; delete copy.createdAt;
+        delete copy.id; delete copy.createdAt; delete copy.usage;
         copy.title = `${chat.title} (branch)`;
         copy.messages = copy.messages.slice(0, at + 1);
         forgetIfCut(copy);
@@ -470,8 +565,16 @@ export function createCore({ disk, localApps, canDetect = true }) {
       if (c === 'messages') {
         idle(chat);
         if (m === 'POST') {
-          const text = must(String(body.text ?? '').trim(), 'Write something first.', 400);
-          chat.messages.push(message('user', chat.youId, youOf(chat)?.name ?? 'Direction', text));
+          const you = youOf(chat);
+          const game = G.gameOf(chat);
+          const stat = game.on && you && game.stats.find((s) => s === body.roll);
+          const text = must(String(body.text ?? '').trim() || (stat && '*goes for it*'), 'Write something first.', 400);
+          const msg = message('user', chat.youId, you?.name ?? 'Direction', text);
+          if (stat) {
+            const asked = G.pending(chat);
+            msg.events = [[G.roll(you, stat, G.standing(chat, [you])[you.id].stats[stat], asked?.stat === stat ? asked.need : game.difficulty)]];
+          }
+          chat.messages.push(msg);
         } else {
           const at = chat.messages.findIndex((x) => x.id === sub);
           must(at >= 0, 'That turn no longer exists.');
@@ -489,6 +592,71 @@ export function createCore({ disk, localApps, canDetect = true }) {
         db.saveChat(chat);
         return json(chatView(chat));
       }
+      if (c === 'tune' && m === 'POST') {
+        const name = must(String(body.who ?? '').trim().slice(0, 80), 'Choose a line first.', 400);
+        must(spoken(body.text), 'Choose a line first.', 400);
+        const next = (old) => tune(old, body.text, body.verdict, typeof body.better === 'string' ? body.better : '');
+        const who = castOf(chat).find((x) => x.name.toLowerCase() === name.toLowerCase());
+        if (who && db.characters.has(who.id)) { const { tuning, ...x } = db.characters.get(who.id); const t = next(tuning); db.put('characters', { ...x, ...(t && { tuning: t }) }); }
+        else if (who) { const t = next(who.tuning); if (t) who.tuning = t; else delete who.tuning; } // only in this scene now
+        else { // somebody the AI brought in
+          const k = name.toLowerCase();
+          const all = new Map(Object.entries(chat.tuning ?? {}));
+          const t = next(all.get(k));
+          if (t) all.set(k, { name, ...t }); else all.delete(k);
+          chat.tuning = Object.fromEntries(all);
+        }
+        db.saveChat(chat);
+        return json(chatView(chat));
+      }
+      if (c === 'items' && m === 'POST') {
+        idle(chat);
+        must(G.gameOf(chat).on, 'Turn on dice and items for this scene first.', 400);
+        const people = peopleOf(chat);
+        const who = must(people.find((x) => x.id === body.who), 'That character is not in the scene.');
+        const ev = [];
+        const item = String(body.item ?? '').trim();
+        const held = G.standing(chat, people)[who.id].items.find((i) => i.name === item);
+        const clean = (list) => G.cleanEvents(list, (x) => (people.some((y) => y.id === x) ? x : null));
+        const at = { who: who.id, name: who.name };
+        if (body.do === 'add') ev.push({ t: 'gain', ...at, item, qty: body.qty });
+        else if (body.do === 'health') ev.push({ t: 'hp', ...at, n: body.n });
+        else {
+          must(held, 'They are not carrying that.', 400);
+          ev.push({ t: 'lose', ...at, item, qty: 1 });
+          if (body.do === 'give') { const to = must(people.find((x) => x.id === body.to && x.id !== who.id), 'That character is not in the scene.'); ev.push({ t: 'gain', who: to.id, name: to.name, item, qty: 1 }); }
+        }
+        const done = must(clean(ev).filter((e) => e.t !== 'hp' || e.n).length && clean(ev), 'Name the item first.', 400);
+        const to = done[1]?.name;
+        if (who.id === chat.youId && (body.do === 'give' || body.do === 'drop')) {
+          // Something you do in the story, so it is a turn of its own.
+          chat.messages.push({ ...message('user', who.id, who.name, to ? `*hands ${to} the ${item}*` : `*puts down the ${item}*`), events: [done] });
+        } else if (chat.messages.length) { const last = chat.messages.at(-1); last.manual = [...(last.manual ?? []), ...done]; }
+        else { // nothing has happened yet, so this is how they start
+          const g = G.gameOf(chat);
+          chat.game = { ...g, people: { ...g.people, ...Object.fromEntries(Object.entries(G.standing({ ...chat, messages: [] }, people, [{ active: 0, manual: done }])).map(([k, p]) => [k, G.cleanPerson(p, g.stats)])) } };
+        }
+        db.saveChat(chat);
+        return json(chatView(chat));
+      }
+      if (c === 'setup' && m === 'POST') return { run: async (send, signal) => {
+        idle(chat);
+        const people = peopleOf(chat);
+        must(people.length, 'Add a character first.', 400);
+        const conn = must(db.connections.get(chat.connectionId) ?? defaultConn(), 'Connect an AI in Settings first.', 400);
+        send({ type: 'status', text: 'Setting everyone up' });
+        const made = await P.completeJson(metered(conn, chat), { ...G.SETUP(chat, people, db.worlds.get(chat.worldId)), signal });
+        signal.throwIfAborted();
+        const g = G.gameOf(chat);
+        const next = { ...g.people };
+        for (const p of Array.isArray(made.people) ? made.people : []) {
+          const who = people.find((x) => x.name.toLowerCase() === String(p?.name ?? '').toLowerCase());
+          if (who) next[who.id] = G.cleanPerson({ max: p.health, stats: Object.fromEntries((Array.isArray(p.stats) ? p.stats : []).map((s) => [s?.stat, s?.value])), items: p.items }, g.stats);
+        }
+        chat.game = { ...g, people: next };
+        db.saveChat(chat);
+        return { chat: chatView(chat) };
+      } };
       if (c === 'pictures' && sub) {
         const owner = must(chat.messages.find((x) => x.pictures?.some((p) => p.id === sub)), 'That picture no longer exists.');
         if (m === 'GET') return json(must(await disk.read(`pictures/${sub}`), 'That picture could not be found.'));
@@ -560,7 +728,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
       v: 1, kind: KIND_OF[coll], id,
       characters: people.map((x) => strip('characters', x)), worlds: worlds.map((x) => strip('worlds', x)), scenarios: scenario ? [strip('scenarios', scenario)] : [],
       ...(chat && { chat: {
-        ...pick(chat, ['title', 'scenarioId', 'worldId', 'castIds', 'youId', 'length', 'note', 'facts', 'memory', 'lead']),
+        ...pick(chat, ['title', 'scenarioId', 'worldId', 'castIds', 'youId', 'length', 'note', 'facts', 'memory', 'lead', 'game', 'tuning']),
         // People who were deleted from the library live on only in the scene.
         people: Object.fromEntries(Object.entries(chat.people ?? {}).filter(([k]) => !db.characters.has(k)).map(([k, x]) => [k, clean('characters', x)])),
         messages: chat.messages.map(({ pictures, ...x }) => x),
@@ -587,7 +755,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
         if (f === 'realPerson') out[f] = v === true;
         else if (f === 'tags' || f === 'unsure') out[f] = v.map(str).filter(Boolean);
         else if (f === 'references') out[f] = listOf(v).map((r) => ({ title: str(r.title), site: str(r.site), url: str(r.url) }));
-        else if (!LISTS.includes(f)) out[f] = str(v);
+        else if (f !== 'tuning' && !LISTS.includes(f)) out[f] = str(v);
       }
       out.name = str(out.name).replace(/[[\]]/g, '').trim();
       if (k === 'characters' && !['adult', 'minor'].includes(out.ageGroup)) out.ageGroup = 'unknown';
@@ -636,6 +804,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
       return [{
         id, role: x.role === 'user' ? 'user' : 'ai', speakerId: at(x.speakerId), speakerName: str(x.speakerName) || 'Narrator', variants,
         active: Math.min(variants.length - 1, Math.max(0, Math.trunc(Number(x.active)) || 0)), at: Number(x.at) || Date.now(),
+        ...(Array.isArray(x.events) && { events: x.events.slice(0, variants.length).map((e) => G.cleanEvents(e, at)) }), ...(x.manual && { manual: G.cleanEvents(x.manual, at) }),
         ...(x.asked && { asked: x.asked === 'narrator' ? 'narrator' : at(x.asked) ?? 'auto' }),
       }];
     });
@@ -644,6 +813,8 @@ export function createCore({ disk, localApps, canDetect = true }) {
       title: str(c.title).slice(0, 120) || 'New scene', scenarioId: at(c.scenarioId), worldId: at(c.worldId), castIds: castIds.filter((x) => x !== youId), youId, people,
       length: ['short', 'medium', 'long'].includes(c.length) ? c.length : 'medium', note: str(c.note), facts: str(c.facts),
       memory: { text: str(c.memory?.text), through }, lead: str(c.lead) || null, messages,
+      ...(c.game && { game: G.cleanGame(c.game, at) }),
+      ...(c.tuning && typeof c.tuning === 'object' && { tuning: Object.fromEntries(Object.values(c.tuning).flatMap((t) => { const x = cleanTuning(t); const name = str(t?.name).slice(0, 80); return x && name ? [[name.toLowerCase(), { name, ...x }]] : []; })) }),
       // These depend on this device's own settings, so they start off.
       adult: false, connectionId: null, pictures: { on: false, limit: 10, used: 0, style: '' },
     });
@@ -677,6 +848,7 @@ export function createCore({ disk, localApps, canDetect = true }) {
   return {
     db, explain,
     async handle(...args) {
+      await backups.before(args[0] === 'DELETE');
       const r = await route(...args);
       await disk.flush?.();
       if (!r.run) return r;

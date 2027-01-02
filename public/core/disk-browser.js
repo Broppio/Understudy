@@ -12,8 +12,8 @@ export async function openDisk(name = 'understudy') {
     tx.oncomplete = () => ok(req.result);
     tx.onerror = tx.onabort = () => no(new Error('This phone could not save. Its storage may be full.'));
   });
-  // Pictures stay in the database until they are shown.
-  const keys = (await run('readonly', (s) => s.getAllKeys())).filter((k) => !k.startsWith('pictures/'));
+  // Pictures and backups stay in the database until they are shown.
+  const keys = (await run('readonly', (s) => s.getAllKeys())).filter((k) => !/^(pictures|backups)\//.test(k));
   const values = await Promise.all(keys.map((k) => run('readonly', (s) => s.get(k))));
   const all = new Map(keys.map((k, i) => [k, values[i]]));
   let pending = [];

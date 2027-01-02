@@ -460,3 +460,217 @@ test('bad codes add nothing, and codes never carry keys or explicit mode', async
   const o = x.db.characters.get((await x.api('POST', 'codes', { code: odd })).body.id);
   assert.deepEqual([o.name, o.voice, o.tags, o.portrait, o.ageGroup], ['Odd x', '', ['ok'], '', 'unknown']);
 });
+
+// ---------- Tuning, dice and items, cost, backups, speech, Strata ----------
+
+const last = (chat) => chat.messages.at(-1);
+const person = (chat, id) => chat.game.people[id];
+
+test('lines marked right or wrong shape how the character talks', async (t) => {
+  const x = await setup(t, { reply: '[[Pell]] *grins* Technically, yes.' });
+  const chat = await x.start();
+  const pell = chat.cast.find((c) => c.name === 'Pell');
+  const mark = (body) => x.api('POST', `chats/${chat.id}/tune`, { who: 'Pell', ...body });
+  await mark({ text: '*grins* Technically, yes.', verdict: 'good' });
+  let r = await mark({ text: 'I shall endeavour to assist.', verdict: 'bad', better: 'Yeah, hang on.' });
+  assert.deepEqual(r.body.cast.find((c) => c.name === 'Pell').tuning, { good: ['Technically, yes.'], bad: [{ text: 'I shall endeavour to assist.', better: 'Yeah, hang on.' }] });
+  await x.events(`chats/${chat.id}/generate`, { mode: 'reply' });
+  const sent = JSON.stringify(x.ai.seen.at(-1).body);
+  assert.match(sent, /sound exactly right[^]*Technically, yes\.[^]*Never talk like this[^]*endeavour[^]*They would say: Yeah, hang on\./);
+  // it travels with the character, and can be taken back
+  const code = (await x.api('GET', `characters/${pell.id}/code`)).body.code;
+  const y = await setup(t, {});
+  const made = (await y.api('POST', 'codes', { code })).body;
+  assert.equal(y.db.characters.get(made.id).tuning.bad[0].better, 'Yeah, hang on.');
+  await mark({ text: 'Technically, yes.', verdict: 'none' });
+  r = await mark({ text: 'I shall endeavour to assist.', verdict: 'none' });
+  assert.equal(r.body.cast.find((c) => c.name === 'Pell').tuning, undefined);
+  // someone the AI brought in
+  r = await x.api('POST', `chats/${chat.id}/tune`, { who: 'The Guard', text: 'Halt.', verdict: 'good' });
+  assert.deepEqual(r.body.tuning['the guard'].good, ['Halt.']);
+});
+
+test('items and health follow the story, and a retry or rewind undoes them', async (t) => {
+  let reply = '[[Pell]] Here.\n\n<<lose | Pell | brass key | 1>>\n<<gain | Rowan | brass key | 1>>\n<<health | Pell | -3>>\n<<lose | Pell | crown | 1>>\n<<gain | Nobody | sword | 1>>';
+  const x = await setup(t, { reply: () => reply });
+  let chat = await x.start();
+  assert.equal(chat.game.on, false, 'off unless asked for');
+  const pell = chat.cast.find((c) => c.name === 'Pell').id;
+  const you = chat.youId;
+  await x.events(`chats/${chat.id}/generate`, { mode: 'reply' });
+  assert.ok(!JSON.stringify(x.ai.seen.at(-1).body).includes('uses dice'), 'the AI hears nothing about it while off');
+  await x.api('DELETE', `chats/${chat.id}/messages/${last((await x.api('GET', `chats/${chat.id}`)).body).id}`);
+  await x.api('PUT', `chats/${chat.id}`, { game: { on: true } });
+  chat = (await x.api('POST', `chats/${chat.id}/items`, { do: 'add', who: pell, item: 'brass key', qty: 1 })).body;
+  assert.deepEqual(person(chat, pell).items, [{ name: 'brass key', qty: 1 }]);
+
+  const evs = await x.events(`chats/${chat.id}/generate`, { mode: 'reply' });
+  chat = evs.at(-1).chat;
+  assert.ok(!evs.slice(0, -1).some((e) => e.text?.includes('<')), 'notes never show while streaming');
+  assert.equal(last(chat).variants[0], '[[Pell]] Here.');
+  assert.match(JSON.stringify(x.ai.seen.at(-1).body), /Carries brass key/);
+  assert.deepEqual(person(chat, pell), { max: 10, hp: 7, stats: { Strength: 1, Agility: 1, Wits: 1, Charm: 1 }, items: [] });
+  assert.deepEqual(person(chat, you).items, [{ name: 'brass key', qty: 1 }]);
+  assert.equal(last(chat).events[0].length, 3, 'things nobody has, and strangers, are ignored');
+
+  reply = '[[Pell]] No.';
+  chat = (await x.events(`chats/${chat.id}/generate`, { mode: 'regenerate' })).at(-1).chat;
+  assert.equal(person(chat, pell).hp, 10);
+  assert.equal(person(chat, pell).items.length, 1);
+  chat = (await x.api('PATCH', `chats/${chat.id}/messages/${last(chat).id}`, { active: 0 })).body;
+  assert.equal(person(chat, pell).hp, 7);
+  chat = (await x.api('POST', `chats/${chat.id}/items`, { do: 'give', who: you, to: pell, item: 'brass key' })).body;
+  assert.match(last(chat).variants[0], /^\*hands Pell the brass key\*$/);
+  assert.equal(person(chat, pell).items[0].name, 'brass key');
+  assert.equal((await x.api('POST', `chats/${chat.id}/items`, { do: 'drop', who: you, item: 'brass key' })).status, 400);
+
+  const code = (await x.api('GET', `chats/${chat.id}/code`)).body.code;
+  const y = await setup(t, {});
+  const copy = (await y.api('GET', `chats/${(await y.api('POST', 'codes', { code })).body.id}`)).body;
+  const pell2 = copy.cast.find((c) => c.name === 'Pell').id;
+  assert.deepEqual(person(copy, pell2), person(chat, pell));
+});
+
+test('ammunition runs down when somebody fires', async (t) => {
+  let reply = '[[Pell]] Down!';
+  const x = await setup(t, { reply: () => reply });
+  let chat = await x.start();
+  const you = chat.youId;
+  const pell = chat.cast.find((c) => c.name === 'Pell').id;
+  await x.api('PUT', `chats/${chat.id}`, { game: { on: true } });
+  for (const who of [you, pell]) await x.api('POST', `chats/${chat.id}/items`, { do: 'add', who, item: 'bullets', qty: 6 });
+  const turn = async (text, r) => { reply = r; if (text) await x.api('POST', `chats/${chat.id}/messages`, { text }); chat = (await x.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1).chat; };
+  const left = (id) => person(chat, id).items.find((i) => i.name === 'bullets')?.qty ?? 0;
+  await turn('*I raise the pistol and fire twice at the door*', '[[Pell]] Down!');
+  assert.equal(left(you), 4, 'counted even though the AI forgot');
+  await turn('*I fire at the lock*', '[[Pell]] Good.\n<<lose | Rowan | bullet | 1>>');
+  assert.equal(left(you), 3, 'not counted twice when the AI notes it');
+  await turn('', '[[Pell]] *shoots at the ceiling* Move!');
+  assert.deepEqual([left(you), left(pell)], [3, 5]);
+  await turn('*I almost fire, then lower the gun*', '[[Pell]] *shoots Rowan a look* Well?');
+  assert.deepEqual([left(you), left(pell)], [3, 5]);
+  await turn('*I empty it. I fire five times*', '[[Pell]] Stop!');
+  assert.equal(left(you), 0);
+  assert.deepEqual(person(chat, you).items, []);
+  chat = (await x.events(`chats/${chat.id}/generate`, { mode: 'regenerate' })).at(-1).chat;
+  assert.equal(left(you), 0, 'a retry counts once');
+});
+
+test('the app rolls the dice, not the AI', async (t) => {
+  let reply = '[[Pell]] *eyes the gap*\n<<check | Rowan Mercer | Agility | 15>>\n<<check | Pell | Wits | 12>>';
+  const x = await setup(t, { reply: () => reply });
+  let chat = await x.start();
+  await x.api('PUT', `chats/${chat.id}`, { game: { on: true, stats: ['Agility', 'Wits'], person: { id: chat.youId, stats: { Agility: 4 } } } });
+  chat = (await x.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1).chat;
+  assert.equal(chat.game.check.need, 15);
+  const pells = last(chat).events[0].find((e) => e.t === 'roll');
+  assert.ok(pells.die >= 1 && pells.die <= 20);
+  chat = (await x.api('POST', `chats/${chat.id}/messages`, { text: '', roll: 'Agility' })).body;
+  const mine = last(chat).events[0][0];
+  assert.deepEqual([mine.stat, mine.mod, mine.need], ['Agility', 4, 15]);
+  assert.equal(mine.ok, mine.die === 20 || (mine.die !== 1 && mine.die + 4 >= 15));
+  assert.equal(chat.game.check, null);
+  reply = '[[Pell]] Ha.';
+  await x.events(`chats/${chat.id}/generate`, { mode: 'reply' });
+  const sent = JSON.stringify(x.ai.seen.at(-1).body);
+  assert.match(sent, new RegExp(`Rowan Mercer tried something with Agility and ${mine.ok ? 'succeeded' : 'failed'}`));
+  assert.match(sent, new RegExp(`Pell tried something with Wits and ${pells.ok ? 'succeeded' : 'failed'}`));
+});
+
+test('the AI can hand out starting stats and items', async (t) => {
+  const x = await setup(t, { object: (s) => (s.properties.people ? { people: [{ name: 'Pell', health: 8, stats: [{ stat: 'Wits', value: 99 }], items: [{ name: 'lantern', qty: 1 }] }, { name: 'Stranger', health: 5, stats: [], items: [] }] } : null) });
+  const chat = await x.start();
+  await x.api('PUT', `chats/${chat.id}`, { game: { on: true } });
+  const done = (await x.events(`chats/${chat.id}/setup`, {})).at(-1);
+  assert.equal(done.type, 'done', JSON.stringify(done));
+  const p = person(done.chat, chat.cast.find((c) => c.name === 'Pell').id);
+  assert.deepEqual([p.max, p.hp, p.stats.Wits, p.items], [8, 8, 10, [{ name: 'lantern', qty: 1 }]]);
+});
+
+test('the cost meter adds up what services report', async (t) => {
+  const a = await setup(t, { usage: [1000, 200, 5000] }, 'anthropic');
+  const chat = await a.start();
+  let done = (await a.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1).chat;
+  // 1000 in at $4, 5000 cached at $0.20, 200 out at $20, per million
+  assert.ok(Math.abs(done.usage.cost - 0.009) < 1e-9, done.usage.cost);
+  assert.deepEqual([done.usage.input, done.usage.output, done.usage.requests], [6000, 200, 1]);
+  const s = (await a.api('GET', 'state')).body.settings;
+  assert.ok(Math.abs(s.usage[s.month].cost - 0.009) < 1e-9);
+
+  const o = await setup(t, { usage: [100, 10] }, 'ollama'); // on this computer
+  done = (await o.events(`chats/${(await o.start()).id}/generate`, { mode: 'reply' })).at(-1).chat;
+  assert.deepEqual([done.usage.cost, done.usage.unpriced, done.usage.output], [0, 0, 10]);
+
+  const { costOf } = await import('../public/core/cost.js');
+  const u = { input: 1e6, cacheRead: 0, cacheWrite: 0, output: 1e6 };
+  const other = { kind: 'openai', baseUrl: 'https://api.example.com/v1', model: 'm' };
+  assert.equal(costOf(other, u), null);
+  assert.equal(costOf({ ...other, priceIn: 1, priceOut: 2 }, u), 3);
+  assert.equal(costOf(other, { ...u, cost: 0.5 }), 0.5);
+});
+
+test('automatic backups bring back what was deleted and never replace anything', async (t) => {
+  const x = await setup(t, {});
+  const made = (await x.api('POST', 'characters', { name: 'Mara', ageGroup: 'adult' })).body;
+  assert.equal((await x.api('GET', 'backups')).body.list.length, 1, 'one a day');
+  const { list } = (await x.api('POST', 'backups', {})).body;
+  await x.api('PUT', `characters/${made.id}`, { ...made, tagline: 'Changed' });
+  await x.api('POST', 'characters', { name: 'Newer' });
+  let diff = (await x.api('GET', `backups/${list[0].id}`)).body;
+  assert.deepEqual(diff.map((d) => [d.name, d.state]), [['Mara', 'changed']]);
+  await x.api('POST', `backups/${list[0].id}/restore`, { items: diff });
+  assert.equal(x.db.characters.get(made.id).tagline, 'Changed');
+  assert.ok([...x.db.characters.values()].some((c) => c.name === 'Mara (from backup)'));
+  await x.api('DELETE', `characters/${made.id}`);
+  diff = (await x.api('GET', `backups/${list[0].id}`)).body;
+  assert.equal(diff[0].state, 'missing');
+  await x.api('POST', `backups/${list[0].id}/restore`, { items: diff });
+  assert.equal(x.db.characters.get(made.id).name, 'Mara');
+  assert.ok([...x.db.characters.values()].some((c) => c.name === 'Newer'));
+  const onDisk = fs.readdirSync(path.join(x.dataDir, 'backups')).map((f) => fs.readFileSync(path.join(x.dataDir, 'backups', f), 'utf8')).join('');
+  assert.ok(onDisk.includes('Mara') && !onDisk.includes('sk-secret'));
+  // deleting after an hour makes a fresh copy first
+  x.db.settings.backups.forEach((b) => { b.at -= 2 * 36e5; });
+  const n = x.db.settings.backups.length;
+  await x.api('DELETE', `characters/${made.id}`);
+  assert.equal(x.db.settings.backups.length, n + 1);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(x.dataDir, 'backups', `${x.db.settings.backups[0].id}.json`))).characters.some((c) => c.id === made.id));
+  for (let i = 0; i < 9; i++) await x.api('POST', 'backups', {});
+  assert.ok(x.db.settings.backups.length <= 6, 'old ones are cleared');
+  assert.equal(fs.readdirSync(path.join(x.dataDir, 'backups')).length, x.db.settings.backups.length);
+});
+
+test('speech goes to the connected service and keys stay put', async (t) => {
+  const x = await setup(t, {});
+  const audio = { audio: Buffer.from('sound').toString('base64'), type: 'audio/webm;codecs=opus', lang: 'en' };
+  assert.equal((await x.api('POST', 'transcribe', audio)).status, 400);
+  const saved = await x.api('PUT', 'speech', { baseUrl: x.ai.url, model: 'whisper-1', apiKey: 'sk-voice' });
+  assert.deepEqual([saved.body.hasKey, JSON.stringify(saved.body).includes('sk-voice')], [true, false]);
+  assert.equal((await x.api('POST', 'transcribe', audio)).body.text, 'Hold the door.');
+  const { headers, body } = x.ai.seen.at(-1);
+  assert.equal(headers.authorization, 'Bearer sk-voice');
+  assert.match(body.form, /filename="speech\.webm"[^]*sound[^]*whisper-1/);
+  await x.api('PUT', 'speech', { baseUrl: 'https://elsewhere.example/v1', model: 'm', apiKey: '' });
+  assert.equal(x.db.settings.speech.apiKey, '', 'a key never follows a changed address');
+});
+
+test('Strata is found, named and filled in, with or without a key', async (t) => {
+  const { detectLocal } = await import('../public/core/providers.js');
+  const ai = await mock({ strata: true, reply: '[[Pell]] Yes.' });
+  t.after(() => ai.close());
+  const app = [{ name: 'llama.cpp', kind: 'openai', baseUrl: ai.url }];
+  let [found] = await detectLocal(app);
+  assert.deepEqual([found.name, found.app, found.models], ['Strata', 'strata', ['qwen-q2']]);
+  ai.script.needKey = 'sk-strata';
+  [found] = await detectLocal(app);
+  assert.deepEqual([found.name, found.needsKey], ['Strata', true]);
+  const x = await setup(t, {});
+  const c = (await x.api('POST', 'connections', { name: 'Strata', app: 'strata', kind: 'openai', baseUrl: ai.url, model: '', apiKey: 'sk-strata', adultOk: true })).body;
+  assert.deepEqual([c.model, c.contextTokens], ['qwen-q2', 32768]);
+  const chat = await x.start();
+  await x.api('PUT', `chats/${chat.id}`, { connectionId: c.id });
+  const done = (await x.events(`chats/${chat.id}/generate`, { mode: 'reply' })).at(-1);
+  assert.equal(done.type, 'done', JSON.stringify(done));
+  assert.ok(ai.seen.at(-1).body.max_tokens >= 8192, 'room for thinking');
+  assert.equal(done.chat.usage.cost, 0);
+});

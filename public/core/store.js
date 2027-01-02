@@ -9,6 +9,10 @@ export const defaultSettings = () => ({
   connectionId: null,
   adult: { enabled: false, connectionId: null },
   images: null, // {kind, baseUrl, model, apiKey}
+  speech: null, // {baseUrl, model, apiKey}
+  usage: {}, // month -> totals
+  backups: [], // newest first
+  exportedAt: null,
   theme: 'dark',
 });
 

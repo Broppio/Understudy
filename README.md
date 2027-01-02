@@ -17,7 +17,7 @@ Your library is saved in `%APPDATA%\Understudy`, so you can replace the program 
 
 ## Connect an AI
 
-- **On your computer, free:** install Ollama or LM Studio, download a model, and start it. Understudy finds it in Settings. Bigger models stay in character better.
+- **On your computer, free:** install Ollama, LM Studio or [Strata](https://github.com/Niko1221/Strata), download a model, and start it. Understudy finds it in Settings. Bigger models stay in character better.
 - **With an API key:** Anthropic, OpenAI, OpenRouter, Google Gemini, Mistral, DeepSeek, or anything that works like the OpenAI API. These services charge for use.
 
 ## Use it on an iPhone
@@ -47,6 +47,36 @@ The code holds the whole item as saved, including portraits unless you leave the
 ## Pictures
 
 Connect an image service in Settings: OpenRouter, OpenAI, a similar service, or Stable Diffusion on your computer (AUTOMATIC1111 or Forge, started with `--api`). Pictures are off in every scene until you allow them there. Then press Draw this under a turn. Each scene has its own limit, 10 unless you change it. Pictures are never explicit, are not available while explicit content is on, and are never made of real people.
+
+## Dice, stats and items
+
+Off until you turn it on, scene by scene: tick the box when you start a scene, or open Direction. Everyone gets health, stats and things to carry. Set them by hand or press Let the AI set these up.
+
+- The app rolls the dice and keeps every count. The AI only tells the story.
+- Things get used up. Shots spend ammunition, food gets eaten, and the AI can decide that something broke or ran out. If the AI forgets to count a shot, the app counts it, as long as the character carries one clear kind of ammunition for it.
+- Try again, Delete and Branch here put items and health back to where they were.
+
+## Tune how someone talks
+
+Under a character's latest line, press Sounds right or Sounds off. For a line that is off, you can write what they would say. The character remembers it in every scene, and you can undo it on the character's page. For older turns, press Rate lines.
+
+## Talk instead of typing
+
+Press Speak. It uses your browser's speech recognition, which may send the sound to the browser's maker. If your browser has none, connect a speech service in Settings. iPhone Home Screen apps usually need that, or the microphone key on the keyboard. A phone paired to a computer has to use the keyboard's key.
+
+## Cost
+
+Direction shows what a scene has cost so far, and Settings shows each month. These are estimates from the token counts services report. Prices for Anthropic are built in, OpenRouter reports its own, and for other services you can enter the price under Edit, More options. AI on your computer is free.
+
+## Backups
+
+The app copies your library once a day when you use it, and before you delete something. Open a copy in Settings to bring things back. Nothing you have now is replaced. Pictures and API keys are not included.
+
+On an iPhone these copies live inside the app, so deleting the app deletes them too. Press Save a backup now and then to keep one in Files.
+
+## Strata
+
+On a computer, start a model in Strata and open Settings in Understudy, which finds it. On a phone, link to that computer: turn on phone access in Understudy there and scan the code. Strata does not take requests straight from a phone app.
 
 ## Writing tips
 

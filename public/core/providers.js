@@ -41,16 +41,18 @@ function headers(conn) {
   return h;
 }
 
-export async function call(conn, path, { body, signal, extraHeaders } = {}) {
+export async function call(conn, path, { body, form, signal, extraHeaders } = {}) {
   if (inBrowser && location.protocol === 'https:' && conn.baseUrl.startsWith('http:')) {
     throw new ProviderError('A phone running on its own can only use addresses that start with https://. To use AI on your computer, connect this phone to your computer instead.');
   }
+  const head = { ...headers(conn), ...extraHeaders };
+  if (form) delete head['content-type']; // the browser sets it, with its own separator
   let res;
   try {
     res = await fetch(base(conn) + path, {
-      method: body ? 'POST' : 'GET',
-      headers: { ...headers(conn), ...extraHeaders },
-      body: body && JSON.stringify(body),
+      method: body || form ? 'POST' : 'GET',
+      headers: head,
+      body: form ?? (body && JSON.stringify(body)),
       signal,
       redirect: 'error', // never carry a key to another host
     });
@@ -150,7 +152,13 @@ async function* streamAnthropic(conn, { system, messages, tail, schema, effort, 
   for await (const ev of sse(res)) {
     if (ev.type === 'content_block_start' && ev.content_block?.type === 'thinking') yield { thinking: true };
     else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') yield { text: ev.delta.text };
-    else if (ev.type === 'message_delta') stop = ev.delta?.stop_reason ?? stop;
+    else if (ev.type === 'message_start' && ev.message?.usage) {
+      const u = ev.message.usage;
+      yield { usage: { input: u.input_tokens, cacheRead: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens } };
+    } else if (ev.type === 'message_delta') {
+      stop = ev.delta?.stop_reason ?? stop;
+      if (ev.usage?.output_tokens) yield { usage: { output: ev.usage.output_tokens } };
+    }
     else if (ev.type === 'error') throw new ProviderError(ev.error?.message ?? 'The reply was interrupted.');
   }
   if (stop === 'refusal') throw new ProviderError(REFUSED, { refusal: true });
@@ -158,12 +166,15 @@ async function* streamAnthropic(conn, { system, messages, tail, schema, effort, 
 }
 
 async function* streamOpenAI(conn, { system, messages, tail, schema, maxTokens, signal }) {
-  const official = /(^|\.)openai\.com$/.test(new URL(conn.baseUrl).hostname);
+  const host = new URL(conn.baseUrl).hostname;
+  const official = /(^|\.)openai\.com$/.test(host);
   const body = {
     model: conn.model, stream: true,
     messages: [{ role: 'system', content: system }, ...withTail(messages, tail)],
-    [official ? 'max_completion_tokens' : 'max_tokens']: official ? 16000 : maxTokens,
+    // Strata counts thinking towards the limit, so leave room for it.
+    [official ? 'max_completion_tokens' : 'max_tokens']: official ? 16000 : conn.app === 'strata' ? Math.max(maxTokens, 8192) : maxTokens,
   };
+  if (/(^|\.)(openai\.com|openrouter\.ai|deepseek\.com|googleapis\.com|groq\.com)$/.test(host)) body.stream_options = { include_usage: true };
   if (conn.temperature != null) body.temperature = conn.temperature;
   if (schema) body.response_format = { type: 'json_schema', json_schema: { name: 'result', strict: true, schema } };
 
@@ -179,6 +190,10 @@ async function* streamOpenAI(conn, { system, messages, tail, schema, maxTokens, 
   let stop = null;
   for await (const ev of sse(res)) {
     if (ev.error) throw new ProviderError(ev.error.message ?? 'The reply was interrupted.');
+    if (ev.usage) {
+      const cached = ev.usage.prompt_tokens_details?.cached_tokens ?? 0;
+      yield { usage: { input: (ev.usage.prompt_tokens ?? 0) - cached, cacheRead: cached, output: ev.usage.completion_tokens, cost: ev.usage.cost } };
+    }
     const c = ev.choices?.[0];
     if (!c) continue;
     if (c.delta?.content) yield { text: c.delta.content };
@@ -205,7 +220,10 @@ async function* streamOllama(conn, { system, messages, tail, schema, maxTokens, 
     if (ev.error) throw new ProviderError(ev.error);
     if (ev.message?.content) yield { text: ev.message.content };
     else if (ev.message?.thinking) yield { thinking: true };
-    if (ev.done) stop = ev.done_reason ?? 'stop';
+    if (ev.done) {
+      stop = ev.done_reason ?? 'stop';
+      if (ev.eval_count) yield { usage: { input: ev.prompt_eval_count, output: ev.eval_count } };
+    }
   }
   return { stop };
 }
@@ -213,9 +231,30 @@ async function* streamOllama(conn, { system, messages, tail, schema, maxTokens, 
 export function stream(conn, req) {
   if (!conn.model) throw new ProviderError(`Choose a model for "${conn.name}" in Settings.`);
   const r = { maxTokens: 4096, ...req };
-  if (conn.kind === 'anthropic') return streamAnthropic(conn, r);
-  if (conn.kind === 'ollama') return streamOllama(conn, r);
-  return streamOpenAI(conn, r);
+  return metered(conn, r, conn.kind === 'anthropic' ? streamAnthropic(conn, r) : conn.kind === 'ollama' ? streamOllama(conn, r) : streamOpenAI(conn, r));
+}
+
+// Reports token counts to conn.meter, also when a reply is stopped early. Estimates whatever the service did not say.
+async function* metered(conn, req, it) {
+  const seen = {};
+  let chars = 0;
+  let began = false;
+  try {
+    for (;;) {
+      const { value, done } = await it.next();
+      if (done) { began = true; return value; }
+      began = true;
+      if (value.usage) { for (const [k, v] of Object.entries(value.usage)) if (Number.isFinite(v)) seen[k] = v; continue; }
+      chars += value.text?.length ?? 0;
+      yield value;
+    }
+  } finally {
+    it.return?.().catch(() => {});
+    if (began) {
+      const sent = [req.system, req.tail, ...req.messages.map((m) => m.content)].join('').length;
+      conn.meter?.({ input: Math.ceil(sent / 4), cacheRead: 0, cacheWrite: 0, ...seen, output: Math.max(seen.output ?? 0, Math.ceil(chars / 4)) });
+    }
+  }
 }
 
 // Some local models print their reasoning inline. Drop it.
@@ -266,14 +305,25 @@ export async function listModels(conn) {
   const signal = AbortSignal.timeout(8000);
   const path = { anthropic: '/v1/models?limit=100', ollama: '/api/tags' }[conn.kind] ?? '/models';
   const j = await (await call(conn, path, { signal })).json();
-  return (j.models ?? j.data ?? []).map((m) => m.id ?? m.name).filter(Boolean).sort();
+  return namesOf(j.models ?? j.data ?? []).sort();
+}
+const draws = (m) => m.architecture?.output_modalities?.length === 1 && m.architecture.output_modalities[0] === 'image';
+const namesOf = (list) => list.filter((m) => !draws(m)).map((m) => m.id ?? m.name).filter(Boolean);
+
+// Strata says who it is in its model list, and how much it can hold.
+export async function askStrata(conn) {
+  const j = await (await call(conn, '/models', { signal: AbortSignal.timeout(5000) })).json().catch(() => null);
+  const mine = (Array.isArray(j?.data) ? j.data : []).filter((m) => m.owned_by === 'strata');
+  const main = mine.find((m) => !draws(m));
+  return mine.length ? { app: 'strata', models: namesOf(mine), contextTokens: Number(main?.context_length) || null, images: mine.find(draws)?.id ?? null } : null;
 }
 
 const LOCAL_APPS = [
   { name: 'Ollama', kind: 'ollama', baseUrl: 'http://127.0.0.1:11434' },
   { name: 'LM Studio', kind: 'openai', baseUrl: 'http://127.0.0.1:1234/v1' },
   { name: 'KoboldCpp', kind: 'openai', baseUrl: 'http://127.0.0.1:5001/v1' },
-  { name: 'llama.cpp', kind: 'openai', baseUrl: 'http://127.0.0.1:8080/v1' },
+  { name: 'llama.cpp', // or Strata, which uses the same address
+    kind: 'openai', baseUrl: 'http://127.0.0.1:8080/v1' },
   { name: 'text-generation-webui', kind: 'openai', baseUrl: 'http://127.0.0.1:5000/v1' },
   { name: 'Jan', kind: 'openai', baseUrl: 'http://127.0.0.1:1337/v1' },
 ];
@@ -286,8 +336,12 @@ export async function detectLocal(apps = LOCAL_APPS) {
       const j = await (await call(conn, path, { signal: AbortSignal.timeout(1500) })).json();
       const list = j.models ?? j.data;
       if (!Array.isArray(list)) return null;
-      return { ...app, models: list.map((m) => m.id ?? m.name).filter(Boolean) };
-    } catch {
+      const strata = list.find((m) => m.owned_by === 'strata');
+      if (strata) return { ...app, name: 'Strata', app: 'strata', models: namesOf(list), images: list.find(draws)?.id ?? null };
+      return { ...app, models: namesOf(list) };
+    } catch (e) {
+      // Strata can be set to ask for a key. This is how it says so.
+      if (e.status === 401 && /missing or wrong API key/i.test(e.message)) return { ...app, name: 'Strata', app: 'strata', models: [], needsKey: true };
       return null;
     }
   }));

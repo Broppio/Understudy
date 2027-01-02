@@ -84,7 +84,7 @@ export async function listImageModels(settings) {
   const get = async (p) => (await call(conn(settings), p, { signal })).json();
   if (settings.kind === 'sd') return (await get('/sdapi/v1/sd-models')).map((m) => m.title).filter(Boolean);
   const all = (await get('/models')).data ?? [];
-  const draws = settings.kind === 'openrouter'
+  const draws = settings.kind === 'openrouter' || all.some((m) => m.architecture?.output_modalities)
     ? all.filter((m) => m.architecture?.output_modalities?.includes('image'))
     : all.filter((m) => /image|dall|imagen|flux|diffusion/i.test(m.id));
   return (draws.length ? draws : all).map((m) => m.id).sort();
